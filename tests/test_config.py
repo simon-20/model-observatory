@@ -1,0 +1,132 @@
+import pytest
+
+from model_observatory.config import ConfigError, parse_spec
+
+VALID = """
+{
+  "run_label": "2026-W38",
+  "questions": "../questions/bank.jsonc",
+  "samples": 20,
+  "system_prompt": "You are a helpful assistant.",
+  "params": { "temperature": 1.0, "max_tokens": 1024 },
+  "models": [
+    {
+      "label": "glm",
+      "provider": "openai-api",
+      "service": "doubleword",
+      "model": "zai-org/GLM-5.3-Flash",
+      "base_url": "https://api.doubleword.ai/v1",
+      "api_key_env": "DOUBLEWORD_API_KEY"
+    },
+    {
+      "label": "opus-3-web",
+      "provider": "manual",
+      "model": "claude-3-opus-web",
+      "collection": "manual",
+      "samples": 2,
+      "transcript": "hand/round.jsonl",
+      "collected_by": "simonk"
+    },
+  ]
+}
+"""
+
+
+def test_parses_a_valid_spec():
+    spec = parse_spec(VALID)
+    assert spec.run_label == "2026-W38"
+    assert spec.samples == 20
+    assert len(spec.models) == 2
+
+
+def test_openai_compatible_model_string_includes_the_service():
+    spec = parse_spec(VALID)
+    assert spec.models[0].model_string == "openai-api/doubleword/zai-org/GLM-5.3-Flash"
+
+
+def test_manual_model_string():
+    spec = parse_spec(VALID)
+    assert spec.models[1].model_string == "manual/claude-3-opus-web"
+    assert spec.models[1].is_manual
+
+
+def test_model_params_override_run_params():
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "params": {"temperature": 0.0}',
+    )
+    spec = parse_spec(text)
+    assert spec.params_for(spec.models[0])["temperature"] == 0.0
+    assert spec.params_for(spec.models[0])["max_tokens"] == 1024
+
+
+def test_retry_bounds_are_always_set():
+    # Inspect's own default is to retry forever, which would hang a weekly run
+    # against a dead endpoint.
+    spec = parse_spec(VALID)
+    params = spec.params_for(spec.models[0])
+    assert params["max_retries"] == 5
+    assert params["timeout"] == 600
+
+
+def test_manual_models_carry_no_generation_parameters():
+    spec = parse_spec(VALID)
+    assert spec.params_for(spec.models[1]) == {}
+
+
+def test_manual_models_may_not_declare_parameters():
+    text = VALID.replace(
+        '"collected_by": "simonk"',
+        '"collected_by": "simonk", "params": {"temperature": 0.7}',
+    )
+    with pytest.raises(ConfigError, match="must not set 'params'"):
+        parse_spec(text)
+
+
+def test_manual_models_require_a_transcript():
+    text = VALID.replace('"transcript": "hand/round.jsonl",', "")
+    with pytest.raises(ConfigError, match="require 'transcript'"):
+        parse_spec(text)
+
+
+def test_collection_fields_are_rejected_on_api_models():
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "collected_by": "simonk"',
+    )
+    with pytest.raises(ConfigError, match="only meaningful"):
+        parse_spec(text)
+
+
+def test_per_model_sample_count_overrides_the_run_default():
+    spec = parse_spec(VALID)
+    assert spec.samples_for(spec.models[0]) == 20
+    assert spec.samples_for(spec.models[1]) == 2
+
+
+def test_openai_api_requires_a_service_segment():
+    text = VALID.replace('"service": "doubleword",', "")
+    with pytest.raises(ConfigError, match="requires 'service'"):
+        parse_spec(text)
+
+
+def test_duplicate_labels_are_rejected():
+    text = VALID.replace('"label": "opus-3-web"', '"label": "glm"')
+    with pytest.raises(ConfigError, match="duplicate model label"):
+        parse_spec(text)
+
+
+def test_unknown_parameter_is_rejected():
+    text = VALID.replace('"temperature": 1.0', '"temperatur": 1.0')
+    with pytest.raises(ConfigError, match="unknown key"):
+        parse_spec(text)
+
+
+def test_unknown_spec_key_is_rejected():
+    text = VALID.replace('"samples": 20', '"samples": 20, "iterations": 3')
+    with pytest.raises(ConfigError, match="unknown key"):
+        parse_spec(text)
+
+
+def test_spec_is_hashed():
+    assert parse_spec(VALID).sha256 != parse_spec(VALID.replace("W38", "W39")).sha256

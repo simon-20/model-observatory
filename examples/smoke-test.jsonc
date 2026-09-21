@@ -1,0 +1,32 @@
+{
+  // Minimal live check: one model, one question, one condition, one sample, and
+  // no meta prompt — exactly one API call. Used to prove the wiring end to end
+  // without spending a quota on it.
+  "run_label": "smoke",
+  "questions": "smoke-bank.jsonc",
+  "samples": 1,
+  "system_prompt": "You are a helpful assistant.",
+  "params": {
+    "temperature": 0.0,
+    // Generous, because reasoning models spend max_tokens on reasoning BEFORE
+    // producing any visible content. The first live run of this spec used
+    // max_tokens 64, and GLM-5.3-Flash spent all 64 on reasoning: the response
+    // came back empty with finish_reason "length". The observation was recorded
+    // faithfully (stop_reason max_tokens, reasoning_tokens 64), but an analysis
+    // reading only the response field would have scored it as a non-answer.
+    "max_tokens": 1024,
+    "max_retries": 2,
+    "timeout": 120
+  },
+  "log_dir": "logs",
+  "models": [
+    {
+      "label": "glm-5.3-flash",
+      "provider": "openai-api",
+      "service": "doubleword",
+      "model": "zai-org/GLM-5.3-Flash",
+      "base_url": "https://api.doubleword.ai/v1",
+      "api_key_env": "DOUBLEWORD_API_KEY"
+    }
+  ]
+}

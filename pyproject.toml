@@ -1,0 +1,44 @@
+[project]
+name = "model-observatory"
+version = "0.1.0"
+description = "A CLI for running experiments that test LLMs across providers and models."
+readme = "README.md"
+authors = [
+    { name = "Simon K", email = "6615834+simon-20@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.28.1",
+    "inspect-ai>=0.3.266",
+    "openai>=3.16.2",
+]
+
+[project.scripts]
+model-observatory = "model_observatory.cli:main"
+
+# Lets `inspect eval --model manual/...` find the hand-collection provider without
+# the task file having to import anything. Inspect loads every entry point in this
+# group at start-up.
+[project.entry-points.inspect_ai]
+model_observatory = "model_observatory.registry"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.8",
+    "ty>=0.0.82",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.26,<0.10.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

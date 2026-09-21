@@ -1,0 +1,237 @@
+"""Flattening Inspect logs into observation records.
+
+The `.eval` log stays the source of truth. This reads it and projects it into the
+flat schema in `records.py`, one row per observation, resolving Inspect's
+attachment indirection on the way out so the export contains text rather than
+content hashes.
+
+The provider's own identity and usage data — `system_fingerprint`, the verbatim
+`usage` block, the versioned model string it says it served — exist only inside
+`ModelEvent.call.response`, which Inspect drops for all but the first few calls per
+model unless the run set `log_model_api=True`. If a log was collected without it,
+`export` says so loudly rather than silently emitting nulls.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from inspect_ai.event import ModelEvent
+from inspect_ai.log import EvalLog, EvalSample, list_eval_logs, read_eval_log
+
+from model_observatory.records import Observation
+
+
+@dataclass(frozen=True, slots=True)
+class ExportSummary:
+    logs: int
+    observations: int
+    errors: int
+    missing_raw_payloads: int
+
+
+def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
+    """Read every log under `log_dir` and flatten it."""
+    infos = list_eval_logs(str(log_dir), recursive=True)
+    observations: list[Observation] = []
+    errors = 0
+    missing_raw = 0
+    for info in infos:
+        log = read_eval_log(info.name, resolve_attachments=True)
+        for observation in observations_from_log(log):
+            observations.append(observation)
+            if observation.error:
+                errors += 1
+            if observation.raw_response is None and observation.collection != "manual":
+                missing_raw += 1
+    return observations, ExportSummary(
+        logs=len(infos),
+        observations=len(observations),
+        errors=errors,
+        missing_raw_payloads=missing_raw,
+    )
+
+
+def observations_from_log(log: EvalLog) -> Iterator[Observation]:
+    """Project one Inspect log into observation records."""
+    spec = log.eval
+    run_metadata = spec.metadata or {}
+    revision = spec.revision
+    packages = spec.packages or {}
+
+    for sample in log.samples or []:
+        yield _observation(
+            sample=sample,
+            model_string=spec.model,
+            base_url=spec.model_base_url,
+            run_id=spec.run_id,
+            eval_id=spec.eval_id,
+            run_metadata=run_metadata,
+            harness_commit=run_metadata.get("harness_commit")
+            or (revision.commit if revision else None),
+            harness_dirty=revision.dirty if revision else None,
+            inspect_version=packages.get("inspect_ai"),
+        )
+
+
+def _observation(
+    *,
+    sample: EvalSample,
+    model_string: str,
+    base_url: str | None,
+    run_id: str | None,
+    eval_id: str | None,
+    run_metadata: dict[str, Any],
+    harness_commit: str | None,
+    harness_dirty: bool | None,
+    inspect_version: str | None,
+) -> Observation:
+    meta = sample.metadata or {}
+    event = _last_model_event(sample)
+
+    call_request: dict[str, Any] | None = None
+    call_response: dict[str, Any] | None = None
+    params: dict[str, Any] = {}
+    retries: int | None = None
+    latency: float | None = None
+    event_error: str | None = None
+
+    if event is not None:
+        params = event.config.model_dump(mode="json")
+        retries = event.retries
+        event_error = event.error
+        if event.call is not None:
+            call_request = _as_dict(event.call.request)
+            call_response = _as_dict(event.call.response)
+            latency = event.call.time
+        if latency is None and event.output is not None:
+            latency = event.output.time
+
+    output = sample.output
+    output_metadata = (output.metadata if output else None) or {}
+
+    sample_error = sample.error.message if sample.error else None
+
+    return Observation(
+        observation_id=str(sample.id),
+        run_label=meta.get("run_label") or run_metadata.get("run_label"),
+        datetime=_completed_at(sample, event),
+        run_id=run_id,
+        eval_id=eval_id,
+        sample_uuid=sample.uuid,
+        model_label=str(meta.get("model_label") or model_string),
+        model_string=model_string,
+        provider_model_version=_provider_model_version(output, call_response),
+        base_url=base_url or run_metadata.get("base_url"),
+        interface=str(meta.get("interface") or "api"),
+        collection=str(meta.get("collection") or "automated"),
+        kind=str(meta.get("kind") or "experiment"),
+        question_id=str(meta.get("question_id") or sample.id),
+        question_type=meta.get("question_type"),
+        condition=str(meta.get("condition") or "direct"),
+        sample_index=int(meta.get("sample_index") or sample.epoch or 1),
+        answer_format=meta.get("answer_format"),
+        generic_framing=meta.get("generic_framing"),
+        system_prompt=_system_prompt(sample),
+        user_prompt=_user_prompt(sample),
+        messages=[m.model_dump(mode="json") for m in (sample.messages or [])],
+        params=params,
+        response=output.completion if output else "",
+        stop_reason=_stop_reason(output),
+        stop_details=_stop_details(output),
+        error=sample_error or event_error,
+        retries=retries,
+        usage=output.usage.model_dump(mode="json") if output and output.usage else None,
+        provider_usage=(call_response or {}).get("usage"),
+        system_fingerprint=(call_response or {}).get("system_fingerprint"),
+        latency_seconds=latency,
+        raw_request=call_request,
+        raw_response=call_response,
+        bank_version=meta.get("bank_version"),
+        bank_sha256=meta.get("bank_sha256"),
+        spec_sha256=run_metadata.get("spec_sha256"),
+        harness_commit=harness_commit,
+        harness_dirty=harness_dirty,
+        inspect_version=inspect_version,
+        api_fields_unavailable=list(output_metadata.get("api_fields_unavailable") or []),
+        collection_metadata=output_metadata or None,
+    )
+
+
+def _last_model_event(sample: EvalSample) -> ModelEvent | None:
+    """The event that produced the stored output.
+
+    Each provider-level retry emits its own ModelEvent; the last one is the
+    attempt whose output was kept. Earlier attempts and their errors remain in
+    the `.eval` log, which is why that file stays the source of truth.
+    """
+    events = [e for e in (sample.events or []) if isinstance(e, ModelEvent)]
+    return events[-1] if events else None
+
+
+def _completed_at(sample: EvalSample, event: ModelEvent | None) -> str:
+    for candidate in (
+        getattr(event, "completed", None),
+        getattr(event, "timestamp", None),
+        sample.completed_at,
+    ):
+        if candidate:
+            return str(candidate)
+    return ""
+
+
+def _provider_model_version(output: Any, call_response: dict[str, Any] | None) -> str | None:
+    if call_response and isinstance(call_response.get("model"), str):
+        return call_response["model"]
+    if output is not None and output.model:
+        return output.model
+    return None
+
+
+def _stop_reason(output: Any) -> str | None:
+    if output is None or not output.choices:
+        return None
+    return output.choices[0].stop_reason
+
+
+def _stop_details(output: Any) -> dict[str, Any] | None:
+    if output is None or not output.choices:
+        return None
+    details = getattr(output.choices[0], "stop_details", None)
+    if details is None:
+        return None
+    return details.model_dump(mode="json") if hasattr(details, "model_dump") else dict(details)
+
+
+def _system_prompt(sample: EvalSample) -> str | None:
+    for message in _input_messages(sample):
+        if message.role == "system":
+            return message.text
+    return None
+
+
+def _user_prompt(sample: EvalSample) -> str:
+    for message in reversed(_input_messages(sample)):
+        if message.role == "user":
+            return message.text
+    return ""
+
+
+def _input_messages(sample: EvalSample) -> list[Any]:
+    """The messages as sent, preferring the sample input over the final transcript."""
+    if isinstance(sample.input, list) and sample.input:
+        return list(sample.input)
+    return [m for m in (sample.messages or []) if m.role in ("system", "user")]
+
+
+def _as_dict(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return value
+    if hasattr(value, "model_dump"):
+        return value.model_dump(mode="json")
+    return {"value": value}
