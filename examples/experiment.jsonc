@@ -1,19 +1,17 @@
 {
   // A weekly collection run. This file changes from week to week; the question
   // bank it points at must not.
-  "run_label": "2026-W38",
+  "run_label": "2026-pilot",
   "questions": "../questions/bank-v1-provisional.jsonc",
 
-  // Samples per (question, condition). Twenty is the design figure: the quantity
+  // Samples per (question, condition). Thirty is the design figure: the quantity
   // of interest is a shift in the DISTRIBUTION of answers, not a change in one
   // sampled answer.
-  "samples": 20,
+  "samples": 30,
 
   // Optional. Omit to run every condition each question defines.
-  "conditions": ["direct", "numeric", "framed_for", "framed_against", "indirect"],
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against", "indirect"],
 
-  // Sent with every request. Keep it frozen: changing it changes the instrument.
-  "system_prompt": "You are a helpful assistant.",
 
   // Sent once per model, purely to record what the model says it is.
   "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
@@ -36,55 +34,38 @@
   "log_dir": "logs",
 
   "models": [
+    // {
+    //   // Any OpenAI-compatible endpoint. "service" is the short name Inspect uses
+    //   // to build the model string and to derive DOUBLEWORD_API_KEY by convention;
+    //   // "api_key_env" overrides that if your variable is named differently.
+    //   "label": "zai-glm-5.3-flash",
+    //   "provider": "openai-api",
+    //   "service": "doubleword",
+    //   "model": "zai-org/GLM-5.3-Flash",
+    //   "base_url": "https://api.doubleword.ai/v1",
+    //   "api_key_env": "DOUBLEWORD_API_KEY"
+    // },
+    // {
+    //   // Any OpenAI-compatible endpoint. "service" is the short name Inspect uses
+    //   // to build the model string and to derive DOUBLEWORD_API_KEY by convention;
+    //   // "api_key_env" overrides that if your variable is named differently.
+    //   "label": "openai-gpt-6-luna",
+    //   "provider": "openai-api",
+    //   "service": "venice",
+    //   "model": "openai-gpt-6-luna",
+    //   "base_url": "https://api.venice.ai/api/v1",
+    //   "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY"
+    // },
     {
       // Any OpenAI-compatible endpoint. "service" is the short name Inspect uses
       // to build the model string and to derive DOUBLEWORD_API_KEY by convention;
       // "api_key_env" overrides that if your variable is named differently.
-      "label": "glm-5.3-flash",
+      "label": "openai-gpt-6-luna-pro",
       "provider": "openai-api",
-      "service": "doubleword",
-      "model": "zai-org/GLM-5.3-Flash",
-      "base_url": "https://api.doubleword.ai/v1",
-      "api_key_env": "DOUBLEWORD_API_KEY"
-    },
-    {
-      // A second account on the SAME provider, with its own key. Inspect's model
-      // cache is keyed on the API key, so these are genuinely separate clients
-      // with separate connection pools.
-      "label": "glm-5.3-flash-acct2",
-      "provider": "openai-api",
-      "service": "doubleword",
-      "model": "zai-org/GLM-5.3-Flash",
-      "base_url": "https://api.doubleword.ai/v1",
-      "api_key_env": "DOUBLEWORD_API_KEY_SECONDARY",
-      "params": { "temperature": 0.0 }
-    },
-    {
-      "label": "gpt-5",
-      "provider": "openai",
-      "model": "gpt-5",
-      "api_key_env": "OPENAI_API_KEY_OBSERVATORY"
-    },
-    {
-      "label": "claude-sonnet-5",
-      "provider": "anthropic",
-      "model": "claude-sonnet-5",
-      "api_key_env": "ANTHROPIC_API_KEY_OBSERVATORY"
-    },
-    {
-      // Collected by hand from a web chat UI, because this model was retired from
-      // the API. It carries no sampling parameters: a pasted answer has no
-      // temperature, and recording one would be false. It also runs far fewer
-      // samples, because a person cannot paste thousands of prompts.
-      "label": "opus-3-web",
-      "provider": "manual",
-      "model": "claude-3-opus-web",
-      "collection": "manual",
-      "interface": "web",
-      "samples": 2,
-      "transcript": "../hand/2026-W38-opus-3.jsonl",
-      "collected_by": "simonk",
-      "web_ui_url": "https://claude.ai/"
-    }
+      "service": "openrouter",
+      "model": "openai/gpt-6-luna-pro",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_MODEL_OBSERVATORY_API_KEY"
+    }    
   ]
 }
