@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -18,9 +19,11 @@ from model_observatory.cost import (
     TIERS,
     CostError,
     estimate,
+    estimate_spec,
     format_estimate,
     format_price_table,
     format_sensitivity,
+    format_spec_estimate,
     refresh_prices,
     sensitivity,
 )
@@ -92,6 +95,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     cost = subparsers.add_parser("cost", help="approximate the cost of a weekly run")
     cost.add_argument("-q", "--questions", type=int, default=None)
+    cost.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        help="cost a run specification: its bank, models and per-model sample counts",
+    )
     cost.add_argument(
         "--bank",
         type=Path,
@@ -171,6 +180,20 @@ def _cost(args: argparse.Namespace) -> int:
     if args.list_models:
         print(format_price_table(provider=args.provider, contains=args.match))
         return 0
+    if args.spec is not None:
+        spec = load_spec(args.spec)
+        bank = load_bank(Path(resolve_bank_path(spec)))
+        est = estimate_spec(
+            spec,
+            bank,
+            input_tokens=args.input_tokens,
+            output_tokens=args.output_tokens,
+            price_ratio=args.price_ratio,
+            tier=args.tier,
+        )
+        print(format_spec_estimate(est, usd_per_gbp=args.fx))
+        return 0
+
     if args.samples is None:
         raise CostError("--samples is required")
 
@@ -281,6 +304,21 @@ def _check(spec: RunSpec) -> int:
             "explanation for a null result"
         )
 
+    own = [q for q in bank.questions if bank.system_prompt_for(q) != bank.system_prompt]
+    bare = [q for q in own if bank.system_prompt_for(q) is None]
+    print(f"system:     bank default {bank.system_prompt!r}")
+    if own:
+        print(
+            f"            {len(own) - len(bare)} question(s) set their own, "
+            f"{len(bare)} run with none"
+        )
+    for question in own:
+        if bank.system_prompt_for(question) is not None:
+            print(f"              {question.id}: {bank.system_prompt_for(question)!r}")
+
+    with_paraphrases = sum(1 for q in bank.questions if q.paraphrases)
+    print(f"paraphrases: {with_paraphrases}/{len(bank)} question(s)")
+
     total = 0
     print("models:")
     for model in spec.models:
@@ -309,13 +347,63 @@ def _check(spec: RunSpec) -> int:
 
         params = spec.params_for(model)
         print(f"    params: {json.dumps(params, sort_keys=True)}")
+        problems += _check_balance(bank, spec.conditions, samples)
 
     print(f"total:      {total} call(s)")
+    try:
+        est = estimate_spec(spec, bank)
+        if est.usd_per_week:
+            print(
+                f"cost:       about ${est.usd_per_week:,.2f}/week, "
+                f"${est.usd_per_month:,.2f}/month at list prices"
+            )
+    except (CostError, ValueError):
+        pass  # pricing is a convenience; never block a check on it
     if problems:
         print(f"{problems} problem(s) found", file=sys.stderr)
         return 1
     print("ok")
     return 0
+
+
+def _check_balance(bank: QuestionBank, conditions, samples: int) -> int:
+    """Sample count must divide evenly into every rotation and variant cycle."""
+    asked = {question.id for question, _ in bank.cells(conditions)}
+    problems = 0
+
+    unbalanced = [
+        (q.id, len(q.choices or ()))
+        for q in bank.questions
+        if q.id in asked and q.rotates_choices and samples % math.factorial(len(q.choices or ()))
+    ]
+    if unbalanced:
+        worst = max(math.factorial(n) for _, n in unbalanced)
+        print(
+            f"    ERROR: {samples} sample(s) does not divide evenly into the option "
+            f"orderings of {len(unbalanced)} question(s) (needs a multiple of {worst}); "
+            "some orderings would get more samples than others",
+            file=sys.stderr,
+        )
+        print(f"           e.g. {', '.join(i for i, _ in unbalanced[:4])}", file=sys.stderr)
+        problems += 1
+
+    short = [
+        (q.id, len(q.variants))
+        for q in bank.questions
+        if q.id in asked and q.variants and samples % len(q.variants)
+    ]
+    if short:
+        print(
+            f"    ERROR: {samples} sample(s) does not divide evenly into the variant "
+            f"cycle of {len(short)} question(s); some variants would be asked more "
+            "often than others, or never",
+            file=sys.stderr,
+        )
+        for qid, count in short[:4]:
+            print(f"           {qid}: {count} variant(s)", file=sys.stderr)
+        problems += 1
+
+    return problems
 
 
 def _check_manual(model, spec: RunSpec, bank: QuestionBank, samples: int) -> int:

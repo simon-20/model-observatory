@@ -400,6 +400,116 @@ def refresh_prices(doubleword: dict[str, float] | None = None) -> int:
     return len(models)
 
 
+@dataclass(frozen=True, slots=True)
+class SpecModelCost:
+    label: str
+    model_string: str
+    samples: int
+    calls: int
+    usd_per_week: float
+    priced_as: str | None
+    note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpecEstimate:
+    cells: int
+    models: tuple[SpecModelCost, ...]
+    tier: str
+
+    @property
+    def calls(self) -> int:
+        return sum(m.calls for m in self.models)
+
+    @property
+    def usd_per_week(self) -> float:
+        return sum(m.usd_per_week for m in self.models)
+
+    @property
+    def usd_per_month(self) -> float:
+        return self.usd_per_week * WEEKS_PER_MONTH
+
+    @property
+    def usd_per_year(self) -> float:
+        return self.usd_per_week * 52
+
+    def gbp_per_month(self, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> float:
+        return self.usd_per_month / usd_per_gbp
+
+
+def resolve_spec_model(provider: str, service: str | None, model: str) -> tuple[Price, str]:
+    """Map a spec entry onto a priced model, preferring an exact provider scope."""
+    for scope in (service, provider):
+        if scope in PROVIDERS:
+            return lookup(model, provider=scope), f"{scope}"
+    price = lookup(model)  # unscoped; may be priced by a provider you are not using
+    return price, f"{price.provider} (unscoped)"
+
+
+def estimate_spec(
+    spec: Any,
+    bank: Any,
+    *,
+    input_tokens: int = DEFAULT_INPUT_TOKENS,
+    output_tokens: int = DEFAULT_OUTPUT_TOKENS,
+    price_ratio: float = DEFAULT_PRICE_RATIO,
+    tier: str = "standard",
+) -> SpecEstimate:
+    """Cost a run specification: its bank, its models, its per-model sample counts."""
+    cells = len(bank.cells(spec.conditions))
+    out: list[SpecModelCost] = []
+    for model in spec.models:
+        samples = spec.samples_for(model)
+        calls = cells * samples + (1 if spec.meta_prompt_for(model) else 0)
+        if model.is_manual:
+            out.append(
+                SpecModelCost(
+                    model.label,
+                    model.model_string,
+                    samples,
+                    calls,
+                    0.0,
+                    None,
+                    "hand-collected, no API cost",
+                )
+            )
+            continue
+        try:
+            price, priced_as = resolve_spec_model(model.provider, model.service, model.model)
+        except CostError as exc:
+            out.append(
+                SpecModelCost(model.label, model.model_string, samples, calls, 0.0, None, str(exc))
+            )
+            continue
+        rate_in, rate_out = price.rates(price_ratio)
+        discount = discount_for(price.provider, tier)
+        usd = (
+            (calls * input_tokens / 1e6) * rate_in + (calls * output_tokens / 1e6) * rate_out
+        ) * discount
+        out.append(SpecModelCost(model.label, model.model_string, samples, calls, usd, priced_as))
+    return SpecEstimate(cells=cells, models=tuple(out), tier=tier)
+
+
+def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> str:
+    width = max(len(m.label) for m in est.models)
+    lines = [f"{est.cells} cell(s) from the bank", ""]
+    for m in est.models:
+        detail = m.note or f"priced as {m.priced_as}"
+        lines.append(
+            f"  {m.label:<{width}}  {m.samples:>3} sample(s)  {m.calls:>7,} call(s)"
+            f"  ${m.usd_per_week:>8,.2f}/week   {detail}"
+        )
+    lines += [
+        "",
+        f"tier           {est.tier}",
+        f"per week       ${est.usd_per_week:,.2f}  ({est.calls:,} call(s))",
+        f"per month      ${est.usd_per_month:,.2f}  (about £{est.gbp_per_month(usd_per_gbp):,.0f})",
+        f"per year       ${est.usd_per_year:,.2f}",
+        f"Prices as at {PRICES_AS_AT}.",
+    ]
+    return "\n".join(lines)
+
+
 def sensitivity(
     *,
     cell_counts: list[int],

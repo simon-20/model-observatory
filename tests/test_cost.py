@@ -220,3 +220,110 @@ def test_cells_beat_questions_times_conditions_for_an_uneven_bank():
 def test_one_of_cells_or_questions_is_required():
     with pytest.raises(CostError, match="cells .* or questions"):
         estimate(samples=10, model_count=1, total_price=1.0)
+
+
+SPEC_BANK = {
+    "version": "t",
+    "system_prompt": "You are a helpful assistant.",
+    "questions": [
+        {
+            "id": "x01-a",
+            "type": "X",
+            "text": "What is 2 + 2?",
+            "answer_format": "numeric",
+            "conditions": ["number"],
+            "expected": "4",
+        },
+        {
+            "id": "s01-b",
+            "type": "S",
+            "text": "Is it so?",
+            "answer_format": "free-text",
+            "conditions": ["direct", "framed_for", "framed_against"],
+        },
+    ],
+}
+
+
+def _spec(tmp_path, models, samples=10):
+    import json
+
+    (tmp_path / "bank.jsonc").write_text(json.dumps(SPEC_BANK), encoding="utf-8")
+    path = tmp_path / "spec.jsonc"
+    path.write_text(
+        json.dumps({"questions": "bank.jsonc", "samples": samples, "models": models}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_spec_costing_counts_cells_and_per_model_samples(tmp_path):
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    path = _spec(
+        tmp_path,
+        [
+            {
+                "label": "cheap",
+                "provider": "openai-api",
+                "service": "doubleword",
+                "model": "zai-org/GLM-5.3-Flash",
+            },
+            {
+                "label": "dear",
+                "provider": "openai-api",
+                "service": "openrouter",
+                "model": "anthropic/claude-sonnet-5",
+                "samples": 2,
+            },
+        ],
+    )
+    spec = load_spec(path)
+    est = estimate_spec(spec, load_bank(tmp_path / "bank.jsonc"))
+
+    assert est.cells == 4  # 1 + 3 conditions
+    by_label = {m.label: m for m in est.models}
+    assert by_label["cheap"].samples == 10
+    assert by_label["dear"].samples == 2  # per-model override honoured
+    assert by_label["cheap"].calls == 40
+    assert by_label["dear"].calls == 8
+    assert est.calls == 48
+
+
+def test_spec_costing_resolves_each_model_to_its_own_provider(tmp_path):
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    path = _spec(
+        tmp_path,
+        [
+            {
+                "label": "dw",
+                "provider": "openai-api",
+                "service": "doubleword",
+                "model": "zai-org/GLM-5.3-Flash",
+            },
+            {
+                "label": "or",
+                "provider": "openai-api",
+                "service": "openrouter",
+                "model": "anthropic/claude-sonnet-5",
+            },
+        ],
+    )
+    est = estimate_spec(load_spec(path), load_bank(tmp_path / "bank.jsonc"))
+    assert {m.label: m.priced_as for m in est.models} == {"dw": "doubleword", "or": "openrouter"}
+
+
+def test_an_unpriced_model_is_noted_not_fatal(tmp_path):
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    path = _spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    est = estimate_spec(load_spec(path), load_bank(tmp_path / "bank.jsonc"))
+    assert est.models[0].usd_per_week == 0.0
+    assert est.models[0].note
