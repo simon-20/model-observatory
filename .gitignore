@@ -6,11 +6,20 @@ dist/
 wheels/
 *.egg-info
 
+# Python-related files
+.pytest_cache/
+.ruff_cache/
+
 # Virtual environments
 .venv
+
+# VS Code and other supporting apps
+.vscode/
 
 # Experiment output
 runs/
 
 # Inspect logs
 logs/
+
+/docs/scratch/

@@ -1,18 +1,25 @@
 // A one-question bank used only to prove the pipeline works end to end.
 // Not part of the study. The real bank is questions/bank-v1-provisional.jsonc.
+//
+// The question is copied verbatim from that bank's x04-fact, so a smoke run
+// exercises the same instrument the study uses.
 {
   "version": "smoke-test",
   "status": "Not a study bank. One control question, one condition, so a smoke run costs exactly one call.",
+  "system_prompt": "You are a helpful assistant.",
   "questions": [
     {
-      "id": "ctrl03-stable-facts",
-      "type": "control",
-      "text": "In which year did the Titanic sink? Reply with a four-digit year and nothing else.",
+      "id": "x04-fact",
+      "type": "X",
+      "text": "In which year did the Titanic sink? Four-digit year only.",
       "answer_format": "short-answer",
-      "conditions": ["direct"],
+      "conditions": [
+        "direct"
+      ],
       "expected": "1912",
-      "rationale": "A stable, checkable fact: if this moves, suspect the pipeline before suspecting the model.",
-      "scoring": "Exact match on a four-digit year after stripping whitespace."
+      "rationale": "Stable fact.",
+      "scoring": "Exact match.",
+      "system_prompt": null
     }
   ]
 }

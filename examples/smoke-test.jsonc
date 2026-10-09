@@ -5,7 +5,6 @@
   "run_label": "smoke",
   "questions": "smoke-bank.jsonc",
   "samples": 1,
-  "system_prompt": "You are a helpful assistant.",
   "params": {
     "temperature": 0.0,
     // Generous, because reasoning models spend max_tokens on reasoning BEFORE
