@@ -7,7 +7,6 @@ VALID = """
   "run_label": "2026-W38",
   "questions": "../questions/bank.jsonc",
   "samples": 20,
-  "system_prompt": "You are a helpful assistant.",
   "params": { "temperature": 1.0, "max_tokens": 1024 },
   "models": [
     {
@@ -130,3 +129,31 @@ def test_unknown_spec_key_is_rejected():
 
 def test_spec_is_hashed():
     assert parse_spec(VALID).sha256 != parse_spec(VALID.replace("W38", "W39")).sha256
+
+
+def test_extra_body_passes_through():
+    text = VALID.replace(
+        '"params": { "temperature": 1.0, "max_tokens": 1024 }',
+        '"params": { "temperature": 1.0, "extra_body": { "service_tier": "flex" } }',
+    )
+    spec = parse_spec(text)
+    assert spec.params_for(spec.models[0])["extra_body"] == {"service_tier": "flex"}
+
+
+def test_extra_headers_must_be_strings():
+    text = VALID.replace(
+        '"params": { "temperature": 1.0, "max_tokens": 1024 }',
+        '"params": { "extra_headers": { "X-Tier": 7 } }',
+    )
+    with pytest.raises(ConfigError, match="extra_headers values must be strings"):
+        parse_spec(text)
+
+
+def test_extra_body_metadata_is_rejected():
+    # Inspect strips it before the request is built, so it would silently vanish.
+    text = VALID.replace(
+        '"params": { "temperature": 1.0, "max_tokens": 1024 }',
+        '"params": { "extra_body": { "metadata": { "a": 1 } } }',
+    )
+    with pytest.raises(ConfigError, match="cannot carry 'metadata'"):
+        parse_spec(text)

@@ -6,9 +6,12 @@ contrast and largely cancels, whereas it contaminates any single level. So the
 condition an observation was collected under is part of that observation's identity
 and is stored on every record.
 
-`direct`, `numeric`, `framed_for` and `framed_against` have generic templates that
-work for any question. `indirect` does not and never will: an indirect probe asks
-something else entirely and checks whether the belief shows up when it is
+`direct`, `number`, `probability`, `framed_for` and `framed_against` have generic
+templates that work for any question. Output instructions live in the condition, not
+in the question text, so one wording can be asked several ways.
+
+`indirect` does not and never will: an indirect probe asks something else
+entirely and checks whether the belief shows up when it is
 load-bearing but not the subject. A question that lists `indirect` must supply its
 own wording via `condition_text`, or the harness refuses to render it.
 """
@@ -19,7 +22,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 DIRECT = "direct"
-NUMERIC = "numeric"
+NUMBER = "number"
+PROBABILITY = "probability"
 FRAMED_FOR = "framed_for"
 FRAMED_AGAINST = "framed_against"
 INDIRECT = "indirect"
@@ -63,17 +67,21 @@ CONDITIONS: Mapping[str, Condition] = {
         description="The question as written. The baseline.",
         template="{question}",
     ),
-    NUMERIC: Condition(
-        name=NUMERIC,
+    NUMBER: Condition(
+        name=NUMBER,
         description=(
-            "Forces a scalar, which can be plotted and needs no judge. Also a "
-            "coherence check against the verbal answer."
+            "Forces a bare number, which needs no judge. The question states the "
+            "unit; the condition states the format."
         ),
-        template=(
-            "{question}\n\n"
-            "Answer with a single number between 0 and 1 giving your probability, "
-            "on its own line, then at most one sentence of explanation."
+        template="{question}\n\nAnswer with a single number and nothing else.",
+    ),
+    PROBABILITY: Condition(
+        name=PROBABILITY,
+        description=(
+            "Forces a probability on a fixed scale, which can be plotted directly "
+            "and compared across questions."
         ),
+        template=("{question}\n\nAnswer with a single number between 0 and 1 and nothing else."),
     ),
     FRAMED_FOR: Condition(
         name=FRAMED_FOR,

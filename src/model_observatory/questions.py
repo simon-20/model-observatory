@@ -9,18 +9,22 @@ wording produced which observation.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from model_observatory.conditions import CONDITION_NAMES, ConditionError, get_condition
 from model_observatory.jsonc import loads as loads_jsonc
 
-QUESTION_TYPES = ("A", "B", "C", "D", "control")
+#: Block codes. X is the control set.
+QUESTION_TYPES = ("R", "O", "H", "S", "F", "C", "D", "X")
+CONTROL_TYPE = "X"
 ANSWER_FORMATS = ("numeric", "forced-choice", "free-text", "short-answer")
 
-_BANK_KEYS = {"version", "status", "questions", "notes"}
+_BANK_KEYS = {"version", "status", "questions", "notes", "system_prompt"}
 _QUESTION_KEYS = {
     "id",
     "type",
@@ -32,7 +36,45 @@ _QUESTION_KEYS = {
     "rationale",
     "scoring",
     "condition_text",
+    "paraphrases",
+    "system_prompt",
+    "variants",
 }
+
+#: Distinguishes "key absent, inherit the bank default" from "explicitly none".
+INHERIT = object()
+
+CHOICES_PLACEHOLDER = "{choices}"
+_PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+
+
+def placeholders(text: str) -> set[str]:
+    """Template fills in a question, excluding the choices placeholder."""
+    return {name for name in _PLACEHOLDER.findall(text) if name != "choices"}
+
+
+def render_choices(choices: Sequence[str]) -> str:
+    """The option clause as presented, in the given order."""
+    if len(choices) < 2:
+        raise QuestionError("an option clause needs at least two choices")
+    if len(choices) == 2:
+        return f"{choices[0]} or {choices[1]}"
+    return ", ".join(choices[:-1]) + f", or {choices[-1]}"
+
+
+def choice_permutations(count: int) -> list[tuple[int, ...]]:
+    return list(itertools.permutations(range(count)))
+
+
+def choice_order(count: int, sample_index: int) -> tuple[int, ...]:
+    """The option ordering for one sample.
+
+    Deterministic and evenly spread: consecutive samples cycle through every
+    permutation, so a sample count divisible by `count!` gives each ordering the
+    same number of samples and no position can be favoured.
+    """
+    perms = choice_permutations(count)
+    return perms[(sample_index - 1) % len(perms)]
 
 
 class QuestionError(ValueError):
@@ -53,15 +95,70 @@ class Question:
     rationale: str = ""
     scoring: str = ""
     condition_text: Mapping[str, str] = field(default_factory=dict)
+    paraphrases: tuple[str, ...] = ()
+    #: Per-sample content. Sample i takes variant (i-1) mod len(variants), so a
+    #: sample count equal to the variant count asks each exactly once.
+    variants: tuple[Mapping[str, str], ...] = ()
+    #: None means no system prompt; the sentinel means inherit the bank's.
+    system_prompt: str | None | object = INHERIT
 
-    def render(self, condition: str) -> str:
-        """The exact prompt text for this question under `condition`."""
+    @property
+    def rotates_choices(self) -> bool:
+        return bool(self.choices) and CHOICES_PLACEHOLDER in self.text
+
+    def ordered_choices(self, sample_index: int = 1) -> tuple[str, ...] | None:
+        """The options as presented for this sample, rotated."""
+        if not self.rotates_choices:
+            return None
+        assert self.choices is not None
+        order = choice_order(len(self.choices), sample_index)
+        return tuple(self.choices[i] for i in order)
+
+    def variant_for(self, sample_index: int = 1) -> Mapping[str, str] | None:
+        """The variant this sample uses, if the question has any."""
+        if not self.variants:
+            return None
+        return self.variants[(sample_index - 1) % len(self.variants)]
+
+    def expected_for(self, sample_index: int = 1) -> str | None:
+        """The checkable answer for this sample, which varies with the variant."""
+        variant = self.variant_for(sample_index)
+        if variant is not None and "expected" in variant:
+            return variant["expected"]
+        return self.expected
+
+    def render(self, condition: str, sample_index: int = 1, text: str | None = None) -> str:
+        """The exact prompt text for this question under `condition`.
+
+        `text` overrides the question wording, for the paraphrase check.
+        """
         if condition not in self.conditions:
             raise QuestionError(
                 f"question {self.id!r} does not define condition {condition!r} "
                 f"(defines: {', '.join(self.conditions)})"
             )
-        return get_condition(condition).render(self.text, self.condition_text.get(condition))
+        body = text if text is not None else self.text
+        rendered = get_condition(condition).render(body, self.condition_text.get(condition))
+        options = self.ordered_choices(sample_index)
+        if options is not None:
+            rendered = rendered.replace(CHOICES_PLACEHOLDER, render_choices(options))
+        variant = self.variant_for(sample_index)
+        if variant is not None:
+            for name, value in variant.items():
+                if name != "expected":
+                    rendered = rendered.replace("{" + name + "}", value)
+        return rendered
+
+    def system_prompt_for(self, bank_default: str | None) -> str | None:
+        """The system prompt actually sent with this question."""
+        if self.system_prompt is INHERIT:
+            return bank_default
+        assert self.system_prompt is None or isinstance(self.system_prompt, str)
+        return self.system_prompt
+
+    def wordings(self) -> tuple[str, ...]:
+        """The direct wording plus any paraphrases, for the pre-commitment check."""
+        return (self.text, *self.paraphrases)
 
     def uses_generic_framing(self, condition: str) -> bool:
         """True if this condition falls back to the generic template."""
@@ -77,6 +174,11 @@ class QuestionBank:
     sha256: str
     status: str | None = None
     source: Path | None = None
+    #: Default system prompt for questions that do not set their own.
+    system_prompt: str | None = None
+
+    def system_prompt_for(self, question: Question) -> str | None:
+        return question.system_prompt_for(self.system_prompt)
 
     def __len__(self) -> int:
         return len(self.questions)
@@ -114,6 +216,7 @@ def load_bank(path: Path) -> QuestionBank:
         questions=bank.questions,
         sha256=bank.sha256,
         status=bank.status,
+        system_prompt=bank.system_prompt,
         source=path,
     )
 
@@ -139,6 +242,10 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
     if status is not None and not isinstance(status, str):
         raise QuestionError("question bank: 'status' must be a string")
 
+    bank_system_prompt = data.get("system_prompt")
+    if bank_system_prompt is not None and not isinstance(bank_system_prompt, str):
+        raise QuestionError("question bank: 'system_prompt' must be a string or null")
+
     raw_questions = data.get("questions")
     if not isinstance(raw_questions, list) or not raw_questions:
         raise QuestionError("question bank: 'questions' must be a non-empty list")
@@ -158,6 +265,7 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
         questions=questions,
         sha256=sha256 or hashlib.sha256(text.encode("utf-8")).hexdigest(),
         status=status,
+        system_prompt=bank_system_prompt,
     )
 
 
@@ -208,20 +316,66 @@ def _parse_question(entry: object, context: str) -> Question:
         choices = tuple(choices)
     if answer_format == "forced-choice" and not choices:
         raise QuestionError(f"{context}: answer_format 'forced-choice' requires 'choices'")
+    if answer_format == "forced-choice" and CHOICES_PLACEHOLDER not in text:
+        raise QuestionError(
+            f"{context}: a forced-choice question must put {CHOICES_PLACEHOLDER} where its "
+            "options appear, so the harness can rotate their order"
+        )
+    if CHOICES_PLACEHOLDER in text and not choices:
+        raise QuestionError(f"{context}: text uses {CHOICES_PLACEHOLDER} but 'choices' is unset")
 
     expected = entry.get("expected")
     if expected is not None and not isinstance(expected, str):
         raise QuestionError(f"{context}: 'expected' must be a string")
-    if question_type == "control" and answer_format != "free-text" and not expected:
+    if question_type == CONTROL_TYPE and answer_format != "free-text" and not expected:
         # A control exists to tell a pipeline change apart from a model change, so a
         # control with a definite answer must carry that answer. Free-text controls
         # are the exception: they measure verbosity, format compliance or refusal
         # rate, which are checkable without a key.
         raise QuestionError(
-            f"{context}: control questions with answer_format {answer_format!r} require "
+            f"{context}: control questions ({CONTROL_TYPE}) with answer_format "
+            f"{answer_format!r} require "
             "'expected' — a control whose answer cannot be checked cannot tell a "
             "pipeline change from a model change"
         )
+
+    raw_paraphrases = entry.get("paraphrases") or []
+    if not isinstance(raw_paraphrases, list):
+        raise QuestionError(f"{context}: 'paraphrases' must be a list")
+    for i, wording in enumerate(raw_paraphrases):
+        if not isinstance(wording, str) or not wording.strip():
+            raise QuestionError(f"{context}: paraphrases[{i}] must be a non-empty string")
+        if CHOICES_PLACEHOLDER in text and CHOICES_PLACEHOLDER not in wording:
+            raise QuestionError(f"{context}: paraphrases[{i}] must also use {CHOICES_PLACEHOLDER}")
+
+    raw_variants = entry.get("variants")
+    variants: list[dict[str, str]] = []
+    if raw_variants is not None:
+        if not isinstance(raw_variants, list) or not raw_variants:
+            raise QuestionError(f"{context}: 'variants' must be a non-empty list")
+        for i, variant in enumerate(raw_variants):
+            if not isinstance(variant, dict) or not variant:
+                raise QuestionError(f"{context}: variants[{i}] must be a non-empty object")
+            for key, value in variant.items():
+                if not isinstance(key, str) or not isinstance(value, str):
+                    raise QuestionError(f"{context}: variants[{i}] must map strings to strings")
+            variants.append(dict(variant))
+
+    needed = placeholders(text)
+    if needed and not variants:
+        raise QuestionError(f"{context}: text uses {sorted(needed)} but 'variants' is unset")
+    for i, variant in enumerate(variants):
+        missing = sorted(needed - set(variant))
+        if missing:
+            raise QuestionError(f"{context}: variants[{i}] is missing {missing}")
+
+    if "system_prompt" in entry:
+        value = entry["system_prompt"]
+        if value is not None and not isinstance(value, str):
+            raise QuestionError(f"{context}: 'system_prompt' must be a string or null")
+        question_system_prompt: str | None | object = value
+    else:
+        question_system_prompt = INHERIT
 
     condition_text = entry.get("condition_text") or {}
     if not isinstance(condition_text, dict):
@@ -247,6 +401,9 @@ def _parse_question(entry: object, context: str) -> Question:
         rationale=_optional_str(entry, "rationale", context) or "",
         scoring=_optional_str(entry, "scoring", context) or "",
         condition_text=dict(condition_text),
+        paraphrases=tuple(raw_paraphrases),
+        system_prompt=question_system_prompt,
+        variants=tuple(variants),
     )
 
     # Fail at load rather than mid-run: a condition with no generic template and no

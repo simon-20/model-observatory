@@ -8,9 +8,26 @@ import sys
 from pathlib import Path
 
 from model_observatory.config import ConfigError, RunSpec, load_spec
+from model_observatory.cost import (
+    DEFAULT_CONDITIONS,
+    DEFAULT_INPUT_TOKENS,
+    DEFAULT_OUTPUT_TOKENS,
+    DEFAULT_PRICE_RATIO,
+    DEFAULT_USD_PER_GBP,
+    PROVIDERS,
+    TIERS,
+    CostError,
+    estimate,
+    format_estimate,
+    format_price_table,
+    format_sensitivity,
+    refresh_prices,
+    sensitivity,
+)
 from model_observatory.export import export_logs
 from model_observatory.manual_provider import load_transcript
-from model_observatory.models import ModelBuildError, key_status
+from model_observatory.models import ModelBuildError, build_model, key_status
+from model_observatory.paraphrase import analyse, format_report, paraphrase_check
 from model_observatory.questions import QuestionBank, QuestionError, load_bank
 from model_observatory.records import write_jsonl
 from model_observatory.runner import default_run_label, run_collection
@@ -59,6 +76,71 @@ def build_parser() -> argparse.ArgumentParser:
     template.add_argument("--model", required=True, help="the manual model label")
     template.add_argument("-o", "--output", type=Path, default=None, help="output JSONL")
 
+    para = subparsers.add_parser(
+        "paraphrase-check",
+        help="ask every question in several wordings and flag the wording-sensitive ones",
+    )
+    para.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
+    para.add_argument("--model", required=False, help="model label from the spec to use")
+    para.add_argument("--samples", type=int, default=10, help="samples per wording")
+    para.add_argument("--log-dir", type=Path, default=Path("logs/paraphrase"))
+    para.add_argument(
+        "--analyse-only",
+        action="store_true",
+        help="analyse logs already in --log-dir instead of calling any API",
+    )
+
+    cost = subparsers.add_parser("cost", help="approximate the cost of a weekly run")
+    cost.add_argument("-q", "--questions", type=int, default=None)
+    cost.add_argument(
+        "--bank",
+        type=Path,
+        default=None,
+        help="count cells from a question bank instead of questions x conditions",
+    )
+    cost.add_argument("-n", "--samples", type=int, default=None)
+    cost.add_argument(
+        "--model",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="a Doubleword model to price (repeatable)",
+    )
+    cost.add_argument("-m", "--models", type=int, default=None, help="model count, uniform price")
+    cost.add_argument(
+        "--price-total", type=float, default=None, help="USD per MTok (input+output) with --models"
+    )
+    cost.add_argument(
+        "-c",
+        "--conditions",
+        type=int,
+        default=DEFAULT_CONDITIONS,
+        help=f"average conditions per question (default: {DEFAULT_CONDITIONS}); "
+        "not every question defines all five",
+    )
+    cost.add_argument(
+        "--tier",
+        choices=TIERS,
+        default="standard",
+        help="service tier; applies only to providers that offer it",
+    )
+    cost.add_argument("--input-tokens", type=int, default=DEFAULT_INPUT_TOKENS)
+    cost.add_argument("--output-tokens", type=int, default=DEFAULT_OUTPUT_TOKENS)
+    cost.add_argument(
+        "--price-ratio",
+        type=float,
+        default=DEFAULT_PRICE_RATIO,
+        help=f"assumed output:input price ratio (default: {DEFAULT_PRICE_RATIO})",
+    )
+    cost.add_argument(
+        "--provider", choices=sorted(PROVIDERS), default=None, help="disambiguate model names"
+    )
+    cost.add_argument("--fx", type=float, default=DEFAULT_USD_PER_GBP, help="USD per GBP")
+    cost.add_argument("--grid", action="store_true", help="also show a sensitivity grid")
+    cost.add_argument("--list-models", action="store_true", help="print the price table and exit")
+    cost.add_argument("--match", default=None, help="filter --list-models by substring")
+    cost.add_argument("--refresh", action="store_true", help="re-pull OpenRouter prices first")
+
     return parser
 
 
@@ -67,15 +149,104 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "export":
             return _export(args.log_dir, args.output)
+        if args.command == "cost":
+            return _cost(args)
         spec = load_spec(args.spec)
         if args.command == "check":
             return _check(spec)
         if args.command == "hand-template":
             return _hand_template(spec, args.model, args.output)
+        if args.command == "paraphrase-check":
+            return _paraphrase(spec, args)
         return _run(spec, args.log_dir, args.only)
-    except (ConfigError, QuestionError, ModelBuildError, ValueError) as exc:
+    except (ConfigError, QuestionError, ModelBuildError, CostError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+
+
+def _cost(args: argparse.Namespace) -> int:
+    if args.refresh:
+        count = refresh_prices()
+        print(f"refreshed {count} OpenRouter price(s)", file=sys.stderr)
+    if args.list_models:
+        print(format_price_table(provider=args.provider, contains=args.match))
+        return 0
+    if args.samples is None:
+        raise CostError("--samples is required")
+
+    cells = None
+    if args.bank is not None:
+        bank = load_bank(args.bank)
+        cells = len(bank.cells())
+        print(
+            f"{args.bank}: {len(bank)} question(s), {cells} cell(s)",
+            file=sys.stderr,
+        )
+    elif args.questions is None:
+        raise CostError("give --questions, or --bank to count cells exactly")
+
+    shared = dict(
+        models=args.model,
+        model_count=args.models,
+        total_price=args.price_total,
+        conditions=args.conditions,
+        input_tokens=args.input_tokens,
+        output_tokens=args.output_tokens,
+        price_ratio=args.price_ratio,
+        tier=args.tier,
+        provider=args.provider,
+    )
+    est = estimate(
+        questions=None if cells else args.questions, cells=cells, samples=args.samples, **shared
+    )
+    print(format_estimate(est, usd_per_gbp=args.fx))
+
+    if args.grid:
+        sample_counts = sorted({5, 10, 20, 30, 50, args.samples})
+        cell_counts = sorted({20, 40, 60, 100, est.cells})
+        rows = sensitivity(cell_counts=cell_counts, sample_counts=sample_counts, **shared)
+        print()
+        print(f"USD per month, {est.models} model(s):")
+        print(format_sensitivity(rows, sample_counts))
+    return 0
+
+
+def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
+    from inspect_ai import eval as inspect_eval
+
+    if not args.analyse_only:
+        candidates = [m for m in spec.models if not m.is_manual]
+        if args.model:
+            candidates = [m for m in candidates if m.label == args.model]
+        if not candidates:
+            raise ValueError("no automated model in the spec to run the check against")
+        model_spec = candidates[0]
+        print(
+            f"asking every wording {args.samples} time(s) of {model_spec.label}",
+            file=sys.stderr,
+        )
+        inspect_eval(
+            paraphrase_check(
+                bank_path=resolve_bank_path(spec),
+                samples=args.samples,
+            ),
+            model=[build_model(model_spec, spec)],
+            log_dir=str(args.log_dir),
+            log_format="eval",
+            log_model_api=True,
+            fail_on_error=False,
+            continue_on_fail=True,
+            metadata={"kind": "paraphrase", "model_label": model_spec.label},
+            tags=["observatory", "kind:paraphrase"],
+        )
+
+    observations, _ = export_logs(args.log_dir)
+    results = analyse(observations)
+    if not results:
+        print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
+        return 1
+    print(format_report(results))
+    return 0
 
 
 def _load_bank(spec: RunSpec) -> QuestionBank:
@@ -239,7 +410,8 @@ def _hand_template(spec: RunSpec, label: str, output: Path | None) -> int:
                         "question_id": question_id,
                         "condition": condition,
                         "sample_index": index,
-                        "prompt": question.render(condition),
+                        "system_prompt": bank.system_prompt_for(question),
+                        "prompt": question.render(condition, index),
                         "response": "",
                         "collected_at": "",
                         "collected_by": model.collected_by,

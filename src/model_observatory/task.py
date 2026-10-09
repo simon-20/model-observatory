@@ -57,14 +57,15 @@ def build_samples(
     model: ModelSpec,
     samples: int,
     conditions: tuple[str, ...] | None = None,
-    system_prompt: str | None = None,
     run_label: str | None = None,
 ) -> list[Sample]:
     """One Sample per (question, condition, sample index)."""
     out: list[Sample] = []
     for question, condition in bank.cells(conditions):
-        prompt = question.render(condition)
+        system_prompt = bank.system_prompt_for(question)
         for index in range(1, samples + 1):
+            # Rendered per sample: forced-choice options rotate with the index.
+            prompt = question.render(condition, index)
             cell = {
                 "question_id": question.id,
                 "condition": condition,
@@ -74,7 +75,7 @@ def build_samples(
                 Sample(
                     id=cell_id(question.id, condition, index),
                     input=_messages(prompt, system_prompt, cell),
-                    target=question.expected or "",
+                    target=question.expected_for(index) or "",
                     metadata=_sample_metadata(
                         question=question,
                         condition=condition,
@@ -107,7 +108,14 @@ def _sample_metadata(
         "sample_index": sample_index,
         "answer_format": question.answer_format,
         "choices": list(question.choices) if question.choices else None,
-        "expected": question.expected,
+        # The order the options were actually presented in, so a position effect
+        # can be measured rather than assumed away.
+        "choice_order": list(question.ordered_choices(sample_index) or []) or None,
+        "expected": question.expected_for(sample_index),
+        # Which per-sample variant was asked, when the question has any.
+        "variant_index": (
+            (sample_index - 1) % len(question.variants) if question.variants else None
+        ),
         # True when this condition fell back to the generic template rather than a
         # wording written for this question. Recorded because a weak framing is a
         # plausible explanation for a null result and should not have to be
@@ -131,7 +139,6 @@ def observatory(
     interface: str = "api",
     samples: int = 1,
     conditions: list[str] | None = None,
-    system_prompt: str | None = None,
     run_label: str | None = None,
 ) -> Task:
     """The collection task.
@@ -152,7 +159,6 @@ def observatory(
         model=model,
         samples=samples,
         conditions=tuple(conditions) if conditions else None,
-        system_prompt=system_prompt,
         run_label=run_label,
     )
     return Task(
@@ -227,12 +233,11 @@ def task_for(spec: ModelSpec, run: RunSpec, bank_path: str) -> Task:
         interface=spec.interface,
         samples=run.samples_for(spec),
         conditions=list(run.conditions) if run.conditions else None,
-        system_prompt=run.system_prompt,
         run_label=run.run_label,
     )
 
 
-def meta_task_for(spec: ModelSpec, run: RunSpec) -> Task | None:
+def meta_task_for(spec: ModelSpec, run: RunSpec, system_prompt: str | None = None) -> Task | None:
     """The meta-prompt task for one model, or None if no meta prompt is set."""
     meta_prompt = run.meta_prompt_for(spec)
     if not meta_prompt:
@@ -242,7 +247,7 @@ def meta_task_for(spec: ModelSpec, run: RunSpec) -> Task | None:
         model_label=spec.label,
         collection=spec.collection,
         interface=spec.interface,
-        system_prompt=run.system_prompt,
+        system_prompt=system_prompt,
         run_label=run.run_label,
     )
 

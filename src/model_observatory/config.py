@@ -56,7 +56,16 @@ RELIABILITY_PARAMS: Mapping[str, type | tuple[type, ...]] = {
     "max_connections": int,
 }
 
-ALL_PARAMS = {**SAMPLING_PARAMS, **RELIABILITY_PARAMS}
+#: Passed straight through to the provider. `extra_body` is how non-OpenAI
+#: endpoints are given their own options — Doubleword's cheaper service tiers are
+#: reached with `{"service_tier": "flex"}`. Both are part of GenerateConfig, so
+#: whatever is sent is recorded on every observation.
+PASSTHROUGH_PARAMS: Mapping[str, type | tuple[type, ...]] = {
+    "extra_body": dict,
+    "extra_headers": dict,
+}
+
+ALL_PARAMS = {**SAMPLING_PARAMS, **RELIABILITY_PARAMS, **PASSTHROUGH_PARAMS}
 
 #: Applied when the spec does not say otherwise.
 DEFAULT_PARAMS: Mapping[str, object] = {
@@ -69,7 +78,6 @@ _SPEC_KEYS = {
     "questions",
     "conditions",
     "samples",
-    "system_prompt",
     "meta_prompt",
     "params",
     "models",
@@ -141,7 +149,6 @@ class RunSpec:
     samples: int
     conditions: tuple[str, ...] | None = None
     run_label: str | None = None
-    system_prompt: str | None = None
     meta_prompt: str | None = None
     params: Mapping[str, object] = field(default_factory=dict)
     log_dir: str | None = None
@@ -196,7 +203,6 @@ def load_spec(path: Path) -> RunSpec:
         samples=spec.samples,
         conditions=spec.conditions,
         run_label=spec.run_label,
-        system_prompt=spec.system_prompt,
         meta_prompt=spec.meta_prompt,
         params=spec.params,
         log_dir=spec.log_dir,
@@ -245,7 +251,6 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
         samples=samples,
         conditions=conditions,
         run_label=_optional_str(data, "run_label", "spec"),
-        system_prompt=_optional_str(data, "system_prompt", "spec"),
         meta_prompt=_optional_str(data, "meta_prompt", "spec"),
         params=params,
         log_dir=_optional_str(data, "log_dir", "spec"),
@@ -381,6 +386,19 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
             for i, item in enumerate(value):
                 if not isinstance(item, str):
                     raise ConfigError(f"{context}: params.stop_seqs[{i}] must be a string")
+        if key in PASSTHROUGH_PARAMS:
+            assert isinstance(value, dict)
+            for name in value:
+                if not isinstance(name, str):
+                    raise ConfigError(f"{context}: params.{key} keys must be strings")
+            if key == "extra_headers" and not all(isinstance(v, str) for v in value.values()):
+                raise ConfigError(f"{context}: params.extra_headers values must be strings")
+            if key == "extra_body" and "metadata" in value:
+                # Inspect drops this key before the request is built.
+                raise ConfigError(
+                    f"{context}: params.extra_body cannot carry 'metadata' — Inspect "
+                    "strips it, so it would never reach the provider"
+                )
         params[key] = value
     return params
 

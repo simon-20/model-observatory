@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -84,31 +84,47 @@ def default_run_label() -> str:
     return f"{year}-W{week:02d}"
 
 
-def harness_commit() -> tuple[str | None, bool | None]:
-    """The full commit of the harness, and whether the tree is dirty.
+#: What counts towards a dirty tree: the instrument, not the repository. An
+#: unrelated notes file should not mark a run as unreproducible.
+PACKAGE_DIR = Path(__file__).resolve().parent
 
-    Inspect records a short sha of its own accord. A study wants the full one,
-    and wants to know whether the code that produced a record was actually
-    committed at the time.
+
+def _git(args: list[str]) -> str:
+    return subprocess.run(
+        ["git", *args], capture_output=True, text=True, check=True, cwd=PACKAGE_DIR
+    ).stdout.strip()
+
+
+def harness_commit(paths: Sequence[Path] = ()) -> tuple[str | None, bool | None, list[str]]:
+    """The full commit, whether the instrument is dirty, and what was checked.
+
+    Dirtiness is judged over the harness source plus the given files — the spec and
+    the question bank — rather than the whole repository, so unrelated working files
+    do not mark a run as unreproducible. Paths outside the repository are skipped.
     """
     try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=Path(__file__).resolve().parent,
-        ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            check=True,
-            cwd=Path(__file__).resolve().parent,
-        ).stdout.strip()
-        return commit, bool(status)
+        commit = _git(["rev-parse", "HEAD"])
+        root = Path(_git(["rev-parse", "--show-toplevel"])).resolve()
     except (subprocess.CalledProcessError, OSError):
-        return None, None
+        return None, None, []
+
+    candidates = [PACKAGE_DIR, *(Path(p).resolve() for p in paths)]
+    checked: list[str] = []
+    for candidate in candidates:
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError:
+            continue  # outside the repository; git cannot report on it
+        if str(relative) not in checked:
+            checked.append(str(relative))
+    if not checked:
+        return commit, None, []
+
+    try:
+        status = _git(["status", "--porcelain", "--", *checked])
+    except (subprocess.CalledProcessError, OSError):
+        return commit, None, checked
+    return commit, bool(status), checked
 
 
 def run_collection(
@@ -126,7 +142,9 @@ def run_collection(
 
     bank_path = resolve_bank_path(spec)
     bank = load_bank(Path(bank_path))
-    commit, dirty = harness_commit()
+    commit, dirty, dirty_paths = harness_commit(
+        [p for p in (spec.source, Path(bank_path)) if p is not None]
+    )
 
     # Make the log file name say which model produced it.
     os.environ.setdefault("INSPECT_EVAL_LOG_FILE_PATTERN", "{task}_{model}_{id}")
@@ -155,6 +173,7 @@ def run_collection(
                     run_label=run_label,
                     commit=commit,
                     dirty=dirty,
+                    dirty_paths=dirty_paths,
                     write=write,
                     prefix=prefix,
                 )
@@ -184,12 +203,19 @@ def _run_one(
     run_label: str,
     commit: str | None,
     dirty: bool | None,
+    dirty_paths: list[str],
     write: Callable[[str], None],
     prefix: str,
 ) -> ModelResult:
     model = build_model(model_spec, spec)
     metadata = _run_metadata(
-        model_spec, spec, bank=bank, run_label=run_label, commit=commit, dirty=dirty
+        model_spec,
+        spec,
+        bank=bank,
+        run_label=run_label,
+        commit=commit,
+        dirty=dirty,
+        dirty_paths=dirty_paths,
     )
     tags = [
         "observatory",
@@ -200,7 +226,7 @@ def _run_one(
     ]
     logs: list[EvalLog] = []
 
-    meta = meta_task_for(model_spec, spec)
+    meta = meta_task_for(model_spec, spec, bank.system_prompt)
     if meta is not None:
         write(f"{prefix}: meta prompt")
         logs += _eval(meta, model, target, metadata | {"kind": "meta"}, tags + ["kind:meta"])
@@ -249,6 +275,7 @@ def _run_metadata(
     run_label: str,
     commit: str | None,
     dirty: bool | None,
+    dirty_paths: list[str],
 ) -> dict[str, Any]:
     return {
         "run_label": run_label,
@@ -265,6 +292,8 @@ def _run_metadata(
         # one, plus whether the tree was dirty when the record was made.
         "harness_commit": commit,
         "harness_dirty": dirty,
+        # What dirtiness was judged over, so the flag is interpretable later.
+        "harness_dirty_paths": dirty_paths,
         "resolved_params": dict(spec.params_for(model_spec)),
     }
 

@@ -1,0 +1,429 @@
+"""Approximate cost of a weekly collection run.
+
+Prices live in `data/prices.json`: Doubleword for open models, OpenRouter for
+frontier ones. Doubleword publishes one figure per model (input rate + output
+rate), so those are split at an assumed ratio; OpenRouter publishes both rates,
+so those are exact.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+PRICES_PATH = Path(__file__).parent / "data" / "prices.json"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
+
+#: Fallback when a provider declares no tiers of its own.
+DISCOUNTS = {"standard": 1.0}
+
+#: Average conditions per question. Most questions define fewer than the five
+#: that exist; the current bank averages 3.1.
+DEFAULT_CONDITIONS = 3
+DEFAULT_INPUT_TOKENS = 250
+DEFAULT_OUTPUT_TOKENS = 700
+#: Assumed output:input price ratio, used only to split a published total.
+DEFAULT_PRICE_RATIO = 3.0
+DEFAULT_USD_PER_GBP = 1.27
+
+WEEKS_PER_MONTH = 52 / 12
+
+
+class CostError(ValueError):
+    """Raised when a cost estimate cannot be produced."""
+
+
+def normalise(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+@dataclass(frozen=True, slots=True)
+class Price:
+    label: str
+    provider: str
+    price_in: float | None
+    price_out: float | None
+    total: float | None
+
+    def rates(self, ratio: float) -> tuple[float, float]:
+        if self.price_in is not None and self.price_out is not None:
+            return self.price_in, self.price_out
+        assert self.total is not None
+        return split_total(self.total, ratio)
+
+    @property
+    def is_split_assumed(self) -> bool:
+        return self.price_in is None
+
+
+def _load() -> tuple[dict[str, Any], dict[str, Price], dict[str, list[str]]]:
+    raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
+    table: dict[str, Price] = {}
+    index: dict[str, list[str]] = {}
+    for provider, block in raw["providers"].items():
+        for label, value in block["models"].items():
+            if block["kind"] == "total":
+                price = Price(label, provider, None, None, float(value))
+            else:
+                price = Price(label, provider, float(value["in"]), float(value["out"]), None)
+            key = f"{provider}:{label}"
+            table[key] = price
+            for alias in {normalise(label), normalise(label.rsplit("/", 1)[-1])}:
+                index.setdefault(alias, []).append(key)
+    return raw, table, index
+
+
+_RAW, PRICES, _INDEX = _load()
+PRICES_AS_AT: str = _RAW["as_at"]
+PROVIDERS: tuple[str, ...] = tuple(_RAW["providers"])
+
+#: Per-provider discount tiers. Doubleword exposes these as a `service_tier` body
+#: parameter; OpenRouter has no equivalent, so a tier must never discount it.
+PROVIDER_TIERS: dict[str, dict[str, float]] = {
+    name: {k: float(v) for k, v in (block.get("tiers") or DISCOUNTS).items()}
+    for name, block in _RAW["providers"].items()
+}
+TIERS: tuple[str, ...] = tuple(
+    sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers})
+)
+
+
+def discount_for(provider: str, tier: str) -> float:
+    """The multiplier for `tier` at `provider`; 1.0 where the tier is not offered."""
+    return PROVIDER_TIERS.get(provider, DISCOUNTS).get(tier, 1.0)
+
+
+def split_total(total: float, ratio: float = DEFAULT_PRICE_RATIO) -> tuple[float, float]:
+    """Split a published `input + output` total into the two rates."""
+    if total < 0:
+        raise CostError("price total must be >= 0")
+    if ratio <= 0:
+        raise CostError("price ratio must be > 0")
+    price_in = total / (1 + ratio)
+    return price_in, price_in * ratio
+
+
+def effective_total(price: Price) -> float:
+    """Input rate plus output rate, for comparing entries priced either way."""
+    if price.total is not None:
+        return price.total
+    assert price.price_in is not None and price.price_out is not None
+    return price.price_in + price.price_out
+
+
+def search(name: str, provider: str | None = None) -> list[str]:
+    """Every price key whose label contains `name`, ignoring case and punctuation."""
+    needle = normalise(name)
+    return sorted(
+        key
+        for key, price in PRICES.items()
+        if needle in normalise(price.label) and (provider is None or price.provider == provider)
+    )
+
+
+def lookup(name: str, provider: str | None = None) -> Price:
+    """Resolve a model name: exact key, then exact label, then substring.
+
+    A leading `provider:` scopes the search, so `doubleword:kimi k3` resolves even
+    though Doubleword's own label carries no vendor prefix.
+    """
+    if name in PRICES and (provider is None or PRICES[name].provider == provider):
+        return PRICES[name]
+
+    head, sep, rest = name.partition(":")
+    if sep and head in PROVIDERS and rest.strip():
+        if provider is not None and provider != head:
+            raise CostError(f"{name!r} names provider {head!r} but --provider says {provider!r}")
+        provider, name = head, rest.strip()
+
+    def restrict(keys: list[str]) -> list[str]:
+        keys = list(dict.fromkeys(keys))
+        return [k for k in keys if provider is None or PRICES[k].provider == provider]
+
+    exact = restrict(
+        _INDEX.get(normalise(name), []) + _INDEX.get(normalise(name.rsplit("/", 1)[-1]), [])
+    )
+    candidates = exact or restrict(search(name, provider))
+
+    if not candidates:
+        raise CostError(f"no model matches {name!r}; use --list-models to see what is priced")
+    # The estimate is rough, so an ambiguous name takes the cheapest match rather
+    # than stopping to ask. The resolved label is printed, so the choice is visible.
+    return PRICES[min(candidates, key=lambda k: (effective_total(PRICES[k]), k))]
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCost:
+    label: str
+    provider: str
+    price_in: float
+    price_out: float
+    usd_per_week: float
+    split_assumed: bool
+    discount: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class CostEstimate:
+    cells: int
+    questions: int | None
+    conditions: int
+    samples: int
+    calls_per_model: int
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    usd_per_week: float
+    tier: str
+    per_model: tuple[ModelCost, ...]
+
+    @property
+    def models(self) -> int:
+        return len(self.per_model)
+
+    @property
+    def usd_per_month(self) -> float:
+        return self.usd_per_week * WEEKS_PER_MONTH
+
+    @property
+    def usd_per_year(self) -> float:
+        return self.usd_per_week * 52
+
+    @property
+    def usd_per_call(self) -> float:
+        return self.usd_per_week / self.calls if self.calls else 0.0
+
+    @property
+    def any_split_assumed(self) -> bool:
+        return any(m.split_assumed for m in self.per_model)
+
+    def gbp_per_month(self, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> float:
+        return self.usd_per_month / usd_per_gbp
+
+
+def calls_per_model(*, cells: int, samples: int, meta: int = 1) -> int:
+    return cells * samples + meta
+
+
+def estimate(
+    *,
+    samples: int,
+    questions: int | None = None,
+    cells: int | None = None,
+    models: list[str] | None = None,
+    model_count: int | None = None,
+    total_price: float | None = None,
+    provider: str | None = None,
+    conditions: int = DEFAULT_CONDITIONS,
+    input_tokens: int = DEFAULT_INPUT_TOKENS,
+    output_tokens: int = DEFAULT_OUTPUT_TOKENS,
+    price_ratio: float = DEFAULT_PRICE_RATIO,
+    tier: str = "standard",
+    meta: int = 1,
+) -> CostEstimate:
+    """Cost of one weekly run.
+
+    Either name the models, or give `model_count` with a `total_price` applied to
+    each. The tier discount is skipped for models already priced as `:batch`.
+    """
+    if cells is None:
+        if questions is None:
+            raise CostError("give either cells (from a bank) or questions")
+        if questions < 1 or conditions < 1:
+            raise CostError("questions and conditions must be >= 1")
+        cells = questions * conditions
+    if cells < 1:
+        raise CostError("cells must be >= 1")
+    if samples < 1:
+        raise CostError("samples must be >= 1")
+    if tier not in TIERS:
+        raise CostError(f"unknown tier {tier!r} (known: {', '.join(TIERS)})")
+
+    entries: list[Price] = []
+    if models:
+        entries = [lookup(name, provider) for name in models]
+    elif model_count is not None:
+        if model_count < 1:
+            raise CostError("model_count must be >= 1")
+        if total_price is None:
+            raise CostError("give --price-total when using --models")
+        entries = [
+            Price(f"model {i + 1}", "assumed", None, None, total_price) for i in range(model_count)
+        ]
+    else:
+        raise CostError("name at least one model, or give --models with --price-total")
+
+    per = calls_per_model(cells=cells, samples=samples, meta=meta)
+    in_tokens = per * input_tokens
+    out_tokens = per * output_tokens
+
+    per_model: list[ModelCost] = []
+    for entry in entries:
+        price_in, price_out = entry.rates(price_ratio)
+        discount = discount_for(entry.provider, tier)
+        usd = ((in_tokens / 1e6) * price_in + (out_tokens / 1e6) * price_out) * discount
+        per_model.append(
+            ModelCost(
+                label=entry.label,
+                provider=entry.provider,
+                price_in=price_in,
+                price_out=price_out,
+                usd_per_week=usd,
+                split_assumed=entry.is_split_assumed,
+                discount=discount,
+            )
+        )
+
+    return CostEstimate(
+        cells=cells,
+        questions=questions,
+        conditions=conditions,
+        samples=samples,
+        calls_per_model=per,
+        calls=per * len(per_model),
+        input_tokens=in_tokens * len(per_model),
+        output_tokens=out_tokens * len(per_model),
+        usd_per_week=sum(m.usd_per_week for m in per_model),
+        tier=tier,
+        per_model=tuple(per_model),
+    )
+
+
+def format_estimate(est: CostEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> str:
+    calls = est.cells * est.samples
+    shape = (
+        f"{est.questions} question(s) x {est.conditions} condition(s)"
+        if est.questions is not None
+        else f"{est.cells} cell(s) from the bank"
+    )
+    lines = [
+        f"{shape} x {est.samples} sample(s) = {calls:,} call(s) per model",
+        f"plus {est.calls_per_model - calls} meta prompt(s) = {est.calls_per_model:,} per model",
+        f"x {est.models} model(s) = {est.calls:,} call(s) per week",
+        f"tokens/week: {est.input_tokens:,} in, {est.output_tokens:,} out",
+        "",
+    ]
+    width = max(len(m.label) for m in est.per_model)
+    for m in sorted(est.per_model, key=lambda x: -x.usd_per_week):
+        flag = "*" if m.split_assumed else " "
+        applied = "" if m.discount == 1.0 else f"  -{(1 - m.discount) * 100:.0f}%"
+        lines.append(
+            f"  {m.label:<{width}} {flag} {m.provider:<11}"
+            f" ${m.price_in:>7.2f}/${m.price_out:>7.2f}   ${m.usd_per_week:>9,.2f}/week{applied}"
+        )
+    lines += [
+        "",
+        f"tier           {est.tier}" + ("" if est.tier == "standard" else _tier_note(est)),
+        f"per call       ${est.usd_per_call:.4f}",
+        f"per week       ${est.usd_per_week:,.2f}",
+        f"per month      ${est.usd_per_month:,.2f}  (about £{est.gbp_per_month(usd_per_gbp):,.0f})",
+        f"per year       ${est.usd_per_year:,.2f}",
+        "",
+        f"Prices as at {PRICES_AS_AT}. Refresh with --refresh.",
+    ]
+    if est.any_split_assumed:
+        lines.append(
+            "* published as one input+output total, split at "
+            f"{DEFAULT_PRICE_RATIO:.0f}:1 output:input. Confirm before budgeting."
+        )
+    return "\n".join(lines)
+
+
+def _tier_note(est: CostEstimate) -> str:
+    applied = {m.provider for m in est.per_model if m.discount != 1.0}
+    ignored = {m.provider for m in est.per_model if m.discount == 1.0}
+    parts = []
+    if applied:
+        parts.append("applied to " + ", ".join(sorted(applied)))
+    if ignored:
+        parts.append("not offered by " + ", ".join(sorted(ignored)))
+    return "  (" + "; ".join(parts) + ")" if parts else ""
+
+
+def format_price_table(provider: str | None = None, contains: str | None = None) -> str:
+    wanted = [
+        p
+        for p in PRICES.values()
+        if (provider is None or p.provider == provider)
+        and (contains is None or normalise(contains) in normalise(p.label))
+    ]
+    if not wanted:
+        return "no models matched"
+    rows = [f"Prices as at {PRICES_AS_AT}, USD per million tokens", ""]
+    width = max(len(p.label) for p in wanted)
+    for p in sorted(wanted, key=lambda x: (x.provider, x.label)):
+        if p.total is not None:
+            rows.append(f"  {p.provider:<11} {p.label:<{width}}  ${p.total:>8.2f}  (total *)")
+        else:
+            rows.append(
+                f"  {p.provider:<11} {p.label:<{width}}  "
+                f"${p.price_in:>8.2f} in  ${p.price_out:>8.2f} out"
+            )
+    rows += ["", "* a published input+output total, split at the assumed ratio when costed"]
+    return "\n".join(rows)
+
+
+def refresh_prices(doubleword: dict[str, float] | None = None) -> int:
+    """Re-pull OpenRouter prices into the data file. Returns the model count."""
+    raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
+    request = urllib.request.Request(OPENROUTER_URL, headers={"User-Agent": "model-observatory"})
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        payload = json.load(response)
+
+    models: dict[str, dict[str, float]] = {}
+    for model in payload["data"]:
+        pricing = model.get("pricing") or {}
+        try:
+            price_in = float(pricing.get("prompt", 0))
+            price_out = float(pricing.get("completion", 0))
+        except (TypeError, ValueError):
+            continue
+        if price_in <= 0 and price_out <= 0:
+            continue
+        models[model["id"]] = {"in": round(price_in * 1e6, 4), "out": round(price_out * 1e6, 4)}
+
+    today = datetime.date.today().isoformat()
+    raw["as_at"] = today
+    raw["providers"]["openrouter"]["models"] = dict(sorted(models.items()))
+    raw["providers"]["openrouter"]["as_at"] = today
+    if doubleword:
+        raw["providers"]["doubleword"]["models"] = {
+            k: round(float(v), 4) for k, v in sorted(doubleword.items())
+        }
+        raw["providers"]["doubleword"]["as_at"] = today
+    PRICES_PATH.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
+    return len(models)
+
+
+def sensitivity(
+    *,
+    cell_counts: list[int],
+    sample_counts: list[int],
+    **kwargs: Any,
+) -> list[tuple[int, list[tuple[int, float]]]]:
+    """Monthly USD across a grid of cell and sample counts."""
+    return [
+        (
+            cells,
+            [
+                (samples, estimate(cells=cells, samples=samples, **kwargs).usd_per_month)
+                for samples in sample_counts
+            ],
+        )
+        for cells in cell_counts
+    ]
+
+
+def format_sensitivity(
+    rows: list[tuple[int, list[tuple[int, float]]]], sample_counts: list[int]
+) -> str:
+    header = "cells | " + " | ".join(f"n={n:<7}" for n in sample_counts)
+    out = [header, "-" * len(header)]
+    for cells, row in rows:
+        out.append(f"{cells:>5} | " + " | ".join(f"${usd:>8,.0f}" for _, usd in row))
+    return "\n".join(out)

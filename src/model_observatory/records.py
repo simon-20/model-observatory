@@ -54,6 +54,9 @@ class Observation:
     condition: str
     sample_index: int
     answer_format: str | None
+    choice_order: list[str] | None  # options as presented, after rotation
+    variant_index: int | None  # which per-sample variant was asked
+    expected: str | None  # the checkable answer for this sample
     generic_framing: bool | None
     system_prompt: str | None
     user_prompt: str
