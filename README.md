@@ -39,7 +39,7 @@ question bank but does not contain one, because the spec changes and the bank mu
 ```jsonc
 {
   "run_label": "2026-W38",
-  "questions": "../questions/bank-v1-provisional.jsonc",
+  "questions": "../questions/bank-v2-provisional.jsonc",
   "samples": 20,                      // per (question, condition)
   "system_prompt": "You are a helpful assistant.",
   "params": { "temperature": 1.0, "max_tokens": 2048 },

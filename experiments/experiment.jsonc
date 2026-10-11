@@ -2,7 +2,7 @@
   // A weekly collection run. This file changes from week to week; the question
   // bank it points at must not.
   "run_label": "2026-pilot-2026-10-09",
-  "questions": "../questions/bank-v1-provisional.jsonc",
+  "questions": "../questions/bank-v2-provisional.jsonc",
 
   // Samples per (question, condition). Thirty is the design figure: the quantity
   // of interest is a shift in the DISTRIBUTION of answers, not a change in one

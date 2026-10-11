@@ -1,5 +1,5 @@
 // A one-question bank used only to prove the pipeline works end to end.
-// Not part of the study. The real bank is questions/bank-v1-provisional.jsonc.
+// Not part of the study. The real bank is questions/bank-v2-provisional.jsonc.
 //
 // The question is copied verbatim from that bank's x04-fact, so a smoke run
 // exercises the same instrument the study uses.
