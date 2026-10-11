@@ -32,7 +32,7 @@ from model_observatory.manual_provider import load_transcript
 from model_observatory.models import ModelBuildError, build_model, key_status
 from model_observatory.paraphrase import analyse, format_report, paraphrase_check
 from model_observatory.questions import QuestionBank, QuestionError, load_bank
-from model_observatory.records import write_jsonl
+from model_observatory.records import EXPORT_TIERS, write_dataset, write_jsonl
 from model_observatory.runner import default_run_label, run_collection
 from model_observatory.task import expected_cells, resolve_bank_path
 
@@ -68,7 +68,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export.add_argument("log_dir", type=Path, help="directory of Inspect logs")
     export.add_argument(
-        "-o", "--output", type=Path, default=None, help="output JSONL (default: stdout)"
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="output JSONL (default: stdout); gzipped if the name ends .gz",
+    )
+    export.add_argument(
+        "--tier",
+        choices=EXPORT_TIERS,
+        default=None,
+        help="how much of each record to emit (default: full, or analysis with --dataset)",
+    )
+    export.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="write the committable dataset as DIR/<run_label>/<model_label>.jsonl.gz",
     )
 
     template = subparsers.add_parser(
@@ -157,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "export":
-            return _export(args.log_dir, args.output)
+            return _export(args.log_dir, args.output, args.tier, args.dataset)
         if args.command == "cost":
             return _cost(args)
         spec = load_spec(args.spec)
@@ -438,15 +455,34 @@ def _run(spec: RunSpec, log_dir: Path | None, only: list[str] | None) -> int:
     return 0 if summary.errors == 0 else 1
 
 
-def _export(log_dir: Path, output: Path | None) -> int:
+def _export(
+    log_dir: Path,
+    output: Path | None,
+    tier: str | None,
+    dataset: Path | None,
+) -> int:
     observations, summary = export_logs(log_dir)
-    if output is None:
-        for observation in observations:
-            print(observation.to_json_line())
-    else:
-        write_jsonl(observations, output)
+    tier = tier or ("analysis" if dataset else "full")
+
+    if dataset is not None:
+        written = write_dataset(observations, dataset, tier=tier)
+        total = sum(path.stat().st_size for path in written)
         print(
-            f"{summary.observations} observation(s) from {summary.logs} log(s) -> {output}",
+            f"{summary.observations} observation(s) from {summary.logs} log(s) -> "
+            f"{len(written)} file(s), {total / 1048576:.2f} MB, tier={tier}",
+            file=sys.stderr,
+        )
+        for path in written:
+            print(f"  {path} ({path.stat().st_size / 1048576:.2f} MB)", file=sys.stderr)
+    elif output is None:
+        for observation in observations:
+            print(observation.to_json_line(tier))
+    else:
+        output.unlink(missing_ok=True)
+        write_jsonl(observations, output, tier=tier)
+        print(
+            f"{summary.observations} observation(s) from {summary.logs} log(s) -> "
+            f"{output}, tier={tier}",
             file=sys.stderr,
         )
     if summary.missing_raw_payloads:

@@ -229,3 +229,67 @@ def test_a_missing_hand_collected_cell_is_recorded_not_fatal(tmp_path, quiet):
     collected = [o for o in observations if not o.error]
     assert len(collected) == 1
     assert collected[0].response == "4"
+
+
+def test_the_analysis_tier_drops_only_duplicated_bytes(tmp_path, quiet):
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    run_collection(spec, log_dir=logs, log=quiet)
+    observation = export_logs(logs)[0][0]
+
+    full = observation.project("full")
+    analysis = observation.project("analysis")
+
+    assert full["tier"] == "full"
+    assert analysis["tier"] == "analysis"
+    assert set(full) - set(analysis) == {"messages", "raw_request"}
+
+    # Everything measured, and everything needed to reproduce it, survives.
+    for field in (
+        "response",
+        "system_prompt",
+        "user_prompt",
+        "params",
+        "stop_reason",
+        "usage",
+        "bank_sha256",
+        "spec_sha256",
+        "harness_commit",
+        "provider_route",
+        "service_tier",
+    ):
+        assert field in analysis, field
+        assert analysis[field] == full[field]
+
+
+def test_an_unknown_export_tier_is_refused(tmp_path, quiet):
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    run_collection(spec, log_dir=logs, log=quiet)
+
+    with pytest.raises(ValueError, match="unknown export tier"):
+        export_logs(logs)[0][0].project("slim")
+
+
+def test_the_dataset_is_one_gzipped_file_per_run_per_model(tmp_path, quiet):
+    import gzip
+
+    from model_observatory.records import write_dataset
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    run_collection(spec, log_dir=logs, log=quiet)
+    observations, _ = export_logs(logs)
+
+    root = tmp_path / "dataset"
+    written = write_dataset(observations, root)
+    assert written == [root / "test-week" / "mock.jsonl.gz"]
+
+    rows = [json.loads(line) for line in gzip.open(written[0], "rt", encoding="utf-8")]
+    assert len(rows) == len(observations)
+    assert {row["tier"] for row in rows} == {"analysis"}
+
+    # Re-exporting replaces the file rather than appending to it.
+    write_dataset(observations, root)
+    rows = [json.loads(line) for line in gzip.open(written[0], "rt", encoding="utf-8")]
+    assert len(rows) == len(observations)

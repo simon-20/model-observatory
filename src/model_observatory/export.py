@@ -125,6 +125,7 @@ def _observation(
         model_label=str(meta.get("model_label") or model_string),
         model_string=model_string,
         provider_model_version=_provider_model_version(output, call_response),
+        provider_route=_str_or_none((call_response or {}).get("provider")),
         base_url=base_url or run_metadata.get("base_url"),
         interface=str(meta.get("interface") or "api"),
         collection=str(meta.get("collection") or "automated"),
@@ -150,6 +151,7 @@ def _observation(
         usage=output.usage.model_dump(mode="json") if output and output.usage else None,
         provider_usage=(call_response or {}).get("usage"),
         system_fingerprint=(call_response or {}).get("system_fingerprint"),
+        service_tier=_str_or_none((call_response or {}).get("service_tier")),
         latency_seconds=latency,
         raw_request=call_request,
         raw_response=call_response,
@@ -184,6 +186,10 @@ def _completed_at(sample: EvalSample, event: ModelEvent | None) -> str:
         if candidate:
             return str(candidate)
     return ""
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _provider_model_version(output: Any, call_response: dict[str, Any] | None) -> str | None:

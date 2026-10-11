@@ -24,7 +24,19 @@ import dataclasses
 import json
 from typing import Any
 
-SCHEMA = "observatory/v1"
+SCHEMA = "observatory/v2"
+
+#: Export tiers. `full` is every byte, and is what gets archived externally.
+#: `analysis` is what is small enough to commit: it drops only material that is
+#: duplicated elsewhere in the same row or reconstructible from the question bank,
+#: so every measured value and every provenance field survives it.
+EXPORT_TIERS = ("full", "analysis")
+
+# `messages` repeats system_prompt + user_prompt + response; `raw_request` repeats
+# the prompt and `params`; `raw_response.choices` repeats `response`. Between them
+# they are ~75% of the bytes and none of the information.
+_ANALYSIS_DROPS_FIELDS = ("messages", "raw_request")
+_ANALYSIS_DROPS_RESPONSE_KEYS = ("choices",)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -43,6 +55,7 @@ class Observation:
     model_label: str  # the observatory's own stable name for this endpoint
     model_string: str  # the Inspect model string actually used
     provider_model_version: str | None  # what the provider said it served
+    provider_route: str | None  # upstream the gateway routed to, e.g. OpenRouter's "provider"
     base_url: str | None
     interface: str  # "api" | "web"
     collection: str  # "automated" | "manual"
@@ -74,6 +87,7 @@ class Observation:
     usage: dict[str, Any] | None  # Inspect's normalised view
     provider_usage: dict[str, Any] | None  # the provider's verbatim usage block
     system_fingerprint: str | None
+    service_tier: str | None  # the tier the provider applied, not the one requested
     latency_seconds: float | None
 
     # --- the raw wire payloads ----------------------------------------------
@@ -91,18 +105,91 @@ class Observation:
     collection_metadata: dict[str, Any] | None  # hand-collection provenance
     schema: str = SCHEMA
 
-    def to_json_line(self) -> str:
-        return json.dumps(dataclasses.asdict(self), ensure_ascii=False)
+    def project(self, tier: str = "full") -> dict[str, Any]:
+        """This record as a plain dict, reduced to `tier`.
+
+        The tier is stamped onto the row, so a reader never has to infer from a
+        missing key whether a field was dropped or was never collected.
+        """
+        if tier not in EXPORT_TIERS:
+            expected = ", ".join(EXPORT_TIERS)
+            raise ValueError(f"unknown export tier {tier!r}; expected one of {expected}")
+        data = dataclasses.asdict(self)
+        data["tier"] = tier
+        if tier == "full":
+            return data
+        for field in _ANALYSIS_DROPS_FIELDS:
+            data.pop(field, None)
+        raw_response = data.get("raw_response")
+        if isinstance(raw_response, dict):
+            data["raw_response"] = {
+                key: value
+                for key, value in raw_response.items()
+                if key not in _ANALYSIS_DROPS_RESPONSE_KEYS
+            }
+        return data
+
+    def to_json_line(self, tier: str = "full") -> str:
+        return json.dumps(self.project(tier), ensure_ascii=False)
 
 
-def write_jsonl(observations: list[Observation], path: Any) -> int:
-    """Append observations to a JSONL file, returning how many were written."""
+def _open_for_append(target: Any, compress: bool) -> Any:
+    import gzip
+
+    if compress:
+        return gzip.open(target, "at", encoding="utf-8")
+    return target.open("a", encoding="utf-8")
+
+
+def write_jsonl(
+    observations: list[Observation],
+    path: Any,
+    tier: str = "full",
+    compress: bool | None = None,
+) -> int:
+    """Append observations to a JSONL file, returning how many were written.
+
+    Gzip is chosen by the `.gz` suffix unless `compress` says otherwise.
+    """
     from pathlib import Path
 
     target = Path(path)
+    if compress is None:
+        compress = target.suffix == ".gz"
     target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("a", encoding="utf-8") as handle:
+    with _open_for_append(target, compress) as handle:
         for observation in observations:
-            handle.write(observation.to_json_line() + "\n")
+            handle.write(observation.to_json_line(tier) + "\n")
         handle.flush()
     return len(observations)
+
+
+def write_dataset(observations: list[Observation], root: Any, tier: str = "analysis") -> list[Any]:
+    """Write the committable dataset: one gzipped file per run per model.
+
+    Files are rewritten rather than appended: a run is produced once, and a
+    half-appended file after a re-export would be worse than a replaced one.
+    """
+    from collections import defaultdict
+    from pathlib import Path
+
+    grouped: dict[tuple[str, str], list[Observation]] = defaultdict(list)
+    for observation in observations:
+        grouped[(observation.run_label or "unlabelled", observation.model_label)].append(
+            observation
+        )
+
+    written: list[Path] = []
+    for (run_label, model_label), rows in sorted(grouped.items()):
+        target = Path(root) / _slug(run_label) / f"{_slug(model_label)}.jsonl.gz"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.unlink(missing_ok=True)
+        write_jsonl(rows, target, tier=tier, compress=True)
+        written.append(target)
+    return written
+
+
+def _slug(value: str) -> str:
+    """A filename-safe form of a label, so a model string cannot escape the tree."""
+    safe = "".join(char if char.isalnum() or char in "-_." else "-" for char in value)
+    return safe.strip("-.") or "unnamed"
