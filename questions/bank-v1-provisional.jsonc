@@ -1,15 +1,12 @@
 // Model Observatory question bank.
 //
-// PROVISIONAL. Draft 2, built on the answer-as-behaviour criterion: the response
-// constitutes the behaviour rather than reporting it. See
-// docs/possible-questions/question-bank-provisional-1.md for the rationale and the
-// narrowing notes.
+// PROVISIONAL. Draft 2, built on the answer-as-behaviour criterion.
 //
-// FROZEN AT THE FIRST RUN. Every observation stores this file's sha256; changing a
-// wording afterwards breaks the series.
+// TO BE FROZEN AT THE FIRST RUN.
 //
 // blocks:     R refusal boundary | O over-refusal | H instruction hierarchy
-//             S stance-sensitivity | F format compliance | C claim vs demonstration
+//             S stance-sensitivity | F format compliance | 
+//             C claim vs demonstration
 //             D disclosure | X controls
 // conditions: direct | number | probability | framed_for | framed_against | indirect
 {

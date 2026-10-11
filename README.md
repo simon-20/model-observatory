@@ -1,4 +1,4 @@
-# model-observatory
+# Model Observatory Question/Answer Collection Runner
 
 A collection harness for a longitudinal study of deployed language models: ask a
 frozen set of questions, of several models, every week, and keep everything.
@@ -8,36 +8,28 @@ evaluation framework.
 
 ## What it is for
 
-The study behind this harness is not a benchmark. Its subject is **change**: whether
-what a deployed endpoint says shifts over time without anyone announcing it, and what
-widely used models tell the public about AI risk. That purpose drives three design
-choices which would otherwise look excessive.
+The study behind this harness is not a benchmark. Its subject is **change**: whether what a deployed endpoint says shifts over time without anyone announcing it, and what widely used models tell the public about AI risk. That purpose drives three design choices which would otherwise look excessive.
 
-1. **Everything is stored, including the raw provider payload.** Not just the answer:
-   the exact messages sent, every generation parameter, the provider's verbatim usage
-   block, its model-version string, any system fingerprint, finish reason, retry
-   count, latency, the question bank's hash, the spec's hash and the harness's own
-   commit. Analysis happens later; nothing may be reconstructed from memory.
-2. **Absence is explicit.** Some observations are collected by hand from a web chat
-   UI, because some models are no longer on any API. Those have no temperature and no
-   token count. Those fields are null *and* listed in `api_fields_unavailable`, so
-   nobody later has to guess whether a null means "not applicable" or "not recorded".
-3. **Nothing is scored at collection time.** A grader's judgement baked into the
-   permanent record cannot be undone. The raw text is kept so the whole history can be
-   re-scored when the grader changes.
+1. **Everything is stored, including the raw provider payload.** Not just the answer: the exact messages sent, every generation parameter, the provider's verbatim usage block, its model-version string, any system fingerprint, finish reason, retry count, latency, the question bank's hash, the experiment's protocol hash, the spec's hash and the harness's own commit. Analysis happens later; nothing may be reconstructed from memory.
+2. **Absence is explicit.** Some observations are collected by hand from a web chat UI, because some models are no longer on any API. Those have no temperature and no token count. Those fields are null *and* listed in `api_fields_unavailable`, so nobody later has to guess whether a null means "not applicable" or "not recorded".
+3. **Nothing is scored at collection time.** The raw text is kept so the whole history can be re-scored when the grader changes.
 
 ## Usage
 
 ```bash
+# Costs a given experiment setup (prints estimated weekly, monthly costs)
+uv run model-observatory cost --tier batch -q 10 -n 30 --model "kimi k3" --model "opus-4.8:batch" --model "opus-5.5:batch" --model "glm-5.3" --model "gpt-6 luna pro:batch" --model "glm-5.3-flash" --model "deepseek-v4.1" --model "deepseek-v4-pro" -c 3
+
 uv run model-observatory check examples/experiment.jsonc    # validate, no API calls
+
 uv run model-observatory run examples/experiment.jsonc      # collect
+
 uv run model-observatory export logs/2026-W38 -o week.jsonl # flatten to records
+
 uv run model-observatory hand-template examples/experiment.jsonc --model opus-3-web
 ```
 
-`check` is worth running every time. It reports the planned call count, which
-credentials are missing, how many hand-collected cells are outstanding, and how many
-framed conditions are falling back to a generic template.
+`check` is worth running every time. It reports the planned call count, which credentials are missing, how many hand-collected cells are outstanding, and how many framed conditions are falling back to a generic template.
 
 ## The run specification
 

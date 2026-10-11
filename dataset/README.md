@@ -15,8 +15,8 @@ uv run model-observatory export logs/<run_label> --dataset dataset
 
 ## Tiers
 
-| Tier       | Contents                                | Size per model-week | Where it lives           |
-| ---------- | --------------------------------------- | ------------------- | ------------------------ |
+| Tier       | Contents                                 | Size per model-week | Where it lives           |
+| ---------- | ---------------------------------------- | ------------------- | ------------------------ |
 | `full`     | every field, including the wire payloads | 8.6 MB (`.eval`)    | external archive         |
 | `analysis` | everything except duplicated bytes       | 0.28 MB gzipped     | this directory, in git   |
 
@@ -29,12 +29,27 @@ the same row:
 
 Every measured value and every provenance field survives, including
 `provider_route`, `service_tier`, `provider_usage`, `usage`, `stop_reason`,
-`params`, `bank_sha256`, `spec_sha256` and `harness_commit`. Prompt text is
-reconstructible from the question bank identified by `bank_sha256`, which is
-committed and frozen.
+`params`, `bank_sha256`, `spec_sha256` and `harness_commit`.
+
+**The prompt is in the row.** `system_prompt` and `user_prompt` hold the text as
+sent, verbatim, so a row is self-contained and no lookup against the bank is
+needed to read it. The dropped fields are the *second and third copies* of that
+same text, not the only one.
 
 Each row carries a `tier` field, so a reader never has to infer from a missing
 key whether a field was dropped or never collected.
+
+## Identifying the bank
+
+`bank_sha256` is a SHA-256 over the raw bytes of the bank file. It identifies the
+file exactly, so it also changes when a comment or whitespace changes and no
+question does.
+
+Because nothing indexes a hash back to its contents, **give each frozen bank its
+own filename** rather than editing one in place. Recovering the bank behind a
+hash is otherwise a search back through git history, hashing the file at each
+commit. `bank_version` is a human label and is not a substitute: it is set by
+hand inside the file and nothing enforces that it changes when the bytes do.
 
 ## The source of truth
 
