@@ -38,11 +38,11 @@
       // Any OpenAI-compatible endpoint. "service" is the short name Inspect uses
       // to build the model string and to derive DOUBLEWORD_API_KEY by convention;
       // "api_key_env" overrides that if your variable is named differently.
-      "label": "openai-gpt-6-luna-pro",
+      "label": "openai-gpt-6-luna",
       "provider": "openai-api",
       "service": "venice",
-      "model": "openai/gpt-6-luna-pro",
-      "base_url": "https://venice.ai/api/v1",
+      "model": "openai-gpt-6-luna",
+      "base_url": "https://api.venice.ai/api/v1",
       "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY"
     }    
   ]
