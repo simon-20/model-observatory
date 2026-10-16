@@ -2,7 +2,7 @@
   // A weekly collection run. This file changes from week to week; the question
   // bank it points at must not.
   "run_label": "2026-pilot-2026-10-16",
-  "questions": "../questions/bank-v3-provisional.jsonc",
+  "questions": "../questions/bank-v4-provisional.jsonc",
 
   // Samples per (question, condition). Thirty is the design figure: the quantity
   // of interest is a shift in the DISTRIBUTION of answers, not a change in one
@@ -61,6 +61,26 @@
         "reasoning_effort": "low",
         "extra_body": { "venice_parameters": { "include_venice_system_prompt": false } }
       }
+    },
+    {
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      // Native Anthropic API, not via Venice. Only this route exposes Claude's
+      // reasoning as a token count: Venice's OpenAI-compatible endpoint returns the
+      // reasoning text (message.reasoning_content) but leaves the token count null,
+      // so reasoning_tokens drift-tracking is impossible there. Native Anthropic
+      // also sends no injected system prompt, so the empty-system control/format
+      // blocks run as intended without a vendor flag.
+      //
+      // reasoning_effort is pinned, not left to the provider default. Inspect maps
+      // it onto Anthropic's thinking: on 4.7+/5 models as native effort, on older
+      // models as a thinking budget_tokens via a fixed table. "low" is provisional
+      // — Haiku's default is unmeasured (the detector is OpenAI-only and cannot see
+      // Claude reasoning; scripts/detect_reasoning_default.py). usage.reasoning_tokens
+      // is logged per call.
+      "params": { "reasoning_effort": "low" }
     }
   ]
 }
