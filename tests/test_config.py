@@ -121,6 +121,21 @@ def test_unknown_parameter_is_rejected():
         parse_spec(text)
 
 
+def test_reasoning_effort_is_pinned_per_model():
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "params": {"reasoning_effort": "low"}',
+    )
+    spec = parse_spec(text)
+    assert spec.params_for(spec.models[0])["reasoning_effort"] == "low"
+
+
+def test_an_invalid_reasoning_effort_is_rejected():
+    text = VALID.replace('"temperature": 1.0', '"temperature": 1.0, "reasoning_effort": "turbo"')
+    with pytest.raises(ConfigError, match="reasoning_effort must be one of"):
+        parse_spec(text)
+
+
 def test_unknown_spec_key_is_rejected():
     text = VALID.replace('"samples": 20', '"samples": 20, "iterations": 3')
     with pytest.raises(ConfigError, match="unknown key"):

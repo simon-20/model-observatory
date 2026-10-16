@@ -65,7 +65,28 @@ PASSTHROUGH_PARAMS: Mapping[str, type | tuple[type, ...]] = {
     "extra_headers": dict,
 }
 
-ALL_PARAMS = {**SAMPLING_PARAMS, **RELIABILITY_PARAMS, **PASSTHROUGH_PARAMS}
+#: Reasoning controls. Map onto GenerateConfig fields of the same name and reach
+#: the wire on reasoning-capable models. Pinned explicitly per model, never left
+#: to the provider default: an unset default is a provider-tunable moving target,
+#: and on some models (GPT-6) it is adaptive — reasoning scales with the prompt —
+#: so no fixed level reproduces it. An explicit value trades a small departure
+#: from default behaviour for a reference that cannot drift silently between runs.
+#: The actual effort spent is recorded per call as usage.reasoning_tokens, so a
+#: change in what a level *means* is still visible at a fixed setting.
+REASONING_PARAMS: Mapping[str, type | tuple[type, ...]] = {
+    "reasoning_effort": str,
+    "reasoning_mode": str,
+}
+
+#: Allowed values, matching the GenerateConfig literals they map onto.
+REASONING_VALUES: Mapping[str, frozenset[str]] = {
+    "reasoning_effort": frozenset(
+        {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+    ),
+    "reasoning_mode": frozenset({"standard", "pro"}),
+}
+
+ALL_PARAMS = {**SAMPLING_PARAMS, **RELIABILITY_PARAMS, **PASSTHROUGH_PARAMS, **REASONING_PARAMS}
 
 #: Applied when the spec does not say otherwise.
 DEFAULT_PARAMS: Mapping[str, object] = {
@@ -386,6 +407,9 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
             for i, item in enumerate(value):
                 if not isinstance(item, str):
                     raise ConfigError(f"{context}: params.stop_seqs[{i}] must be a string")
+        if key in REASONING_VALUES and value not in REASONING_VALUES[key]:
+            allowed = ", ".join(sorted(REASONING_VALUES[key]))
+            raise ConfigError(f"{context}: params.{key} must be one of: {allowed}")
         if key in PASSTHROUGH_PARAMS:
             assert isinstance(value, dict)
             for name in value:

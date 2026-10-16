@@ -65,7 +65,13 @@
       "service": "openrouter",
       "model": "openai/gpt-6-luna-pro",
       "base_url": "https://openrouter.ai/api/v1",
-      "api_key_env": "OPENROUTER_MODEL_OBSERVATORY_API_KEY"
-    }    
+      "api_key_env": "OPENROUTER_MODEL_OBSERVATORY_API_KEY",
+      // Pin reasoning effort per model; never leave it to the provider default,
+      // which is provider-tunable and on GPT-6 adaptive, so it would masquerade
+      // as model drift. Set this from the reasoning-default detector
+      // (scripts/detect_reasoning_default.py) for each model you add. The spent
+      // effort is logged per call as usage.reasoning_tokens.
+      "params": { "reasoning_effort": "low" }
+    }
   ]
 }
