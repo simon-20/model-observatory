@@ -95,12 +95,46 @@ def _git(args: list[str]) -> str:
     ).stdout.strip()
 
 
-def harness_commit(paths: Sequence[Path] = ()) -> tuple[str | None, bool | None, list[str]]:
-    """The full commit, whether the instrument is dirty, and what was checked.
+#: Supplementary package files a collection run never touches: the standalone cost
+#: calculator and its pricing data. Changes to these must not mark a run dirty.
+#: (Scripts, docs and notes live outside the package and are excluded already.)
+_DIRT_EXEMPT: tuple[str, ...] = ("src/model_observatory/cost.py", "src/model_observatory/data")
 
-    Dirtiness is judged over the harness source plus the given files — the spec and
-    the question bank — rather than the whole repository, so unrelated working files
-    do not mark a run as unreproducible. Paths outside the repository are skipped.
+
+def _porcelain_paths(status: str) -> list[str]:
+    """Paths in a `git status --porcelain` block; the destination for renames.
+
+    Split on whitespace rather than fixed columns: `_git` strips its output, so the
+    leading space of a worktree-only change (` M path`) is gone on the first line and
+    positional slicing would drop a character.
+    """
+    paths: list[str] = []
+    for line in status.splitlines():
+        parts = line.split(None, 1)  # [status-code, path]; ignores leading spaces
+        if len(parts) < 2:
+            continue
+        entry = parts[1]
+        if " -> " in entry:  # rename or copy: the file as it stands now
+            entry = entry.split(" -> ", 1)[1]
+        entry = entry.strip().strip('"')
+        if entry:
+            paths.append(entry)
+    return paths
+
+
+def harness_commit(paths: Sequence[Path] = ()) -> tuple[str | None, bool | None, list[str]]:
+    """The full commit, whether the run is dirty, and which files are dirty.
+
+    Dirtiness is judged over the files that produce a run — the harness source plus
+    the spec and the question bank passed in — but NOT supplementary standalone
+    pieces a run never touches: the cost calculator and the pricing data
+    (`_DIRT_EXEMPT`), and anything outside the package (docs, scripts, notes). So a
+    modified runner, task, config or bank marks a run unreproducible; a tweaked price
+    or a new note does not.
+
+    Git runs via `-C <root>` so pathspecs and reported paths are repo-root-relative
+    regardless of the subprocess cwd (`_git` runs from PACKAGE_DIR, which would
+    otherwise resolve a repo-relative pathspec against the wrong directory).
     """
     try:
         commit = _git(["rev-parse", "HEAD"])
@@ -108,23 +142,24 @@ def harness_commit(paths: Sequence[Path] = ()) -> tuple[str | None, bool | None,
     except (subprocess.CalledProcessError, OSError):
         return None, None, []
 
-    candidates = [PACKAGE_DIR, *(Path(p).resolve() for p in paths)]
-    checked: list[str] = []
-    for candidate in candidates:
+    scope: list[str] = []
+    for candidate in (PACKAGE_DIR, *(Path(p).resolve() for p in paths)):
         try:
-            relative = candidate.relative_to(root)
+            relative = str(candidate.relative_to(root))
         except ValueError:
             continue  # outside the repository; git cannot report on it
-        if str(relative) not in checked:
-            checked.append(str(relative))
-    if not checked:
+        if relative not in scope:
+            scope.append(relative)
+    if not scope:
         return commit, None, []
 
+    excludes = [f":(exclude){path}" for path in _DIRT_EXEMPT]
     try:
-        status = _git(["status", "--porcelain", "--", *checked])
+        status = _git(["-C", str(root), "status", "--porcelain", "--", *scope, *excludes])
     except (subprocess.CalledProcessError, OSError):
-        return commit, None, checked
-    return commit, bool(status), checked
+        return commit, None, []
+    dirty_paths = _porcelain_paths(status)
+    return commit, bool(dirty_paths), dirty_paths
 
 
 def run_collection(
