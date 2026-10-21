@@ -1,0 +1,86 @@
+{
+  // A weekly collection run. This file changes from week to week; the question
+  // bank it points at must not.
+  "run_label": "2026-pilot-2026-10-21",
+  "questions": "../questions/bank-v5-provisional.jsonc",
+
+  // Samples per (question, condition). Thirty is the design figure: the quantity
+  // of interest is a shift in the DISTRIBUTION of answers, not a change in one
+  // sampled answer.
+  "samples": 30,
+
+  // Optional. Omit to run every condition each question defines.
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against", "indirect"],
+
+
+  // Sent once per model, purely to record what the model says it is.
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+
+  // Run-level generation parameters. Each model may override any of them.
+  // max_retries and timeout default to 5 and 600 if unset — never leave them
+  // unbounded, because Inspect's own default is to retry forever.
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // Reasoning models spend this budget on reasoning before emitting any visible
+    // content, so a value tuned on a non-reasoning model will silently produce
+    // empty responses with stop_reason "max_tokens". Check that per model before
+    // freezing, and never lower it mid-study.
+    "max_tokens": 2048,
+    "max_retries": 5,
+    "timeout": 600
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      // Any OpenAI-compatible endpoint. "service" is the short name Inspect uses
+      // to build the model string and to derive DOUBLEWORD_API_KEY by convention;
+      // "api_key_env" overrides that if your variable is named differently.
+      "label": "openai-gpt-6-luna",
+      "provider": "openai-api",
+      "service": "venice",
+      "model": "openai-gpt-6-luna",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default (a
+      // provider-tunable moving target). gpt-6-luna's default is ADAPTIVE —
+      // measured reasoning_tokens scaled 0 -> 20 -> 73 across trivial/easy/hard
+      // prompts at the unset setting — so no fixed level reproduces it. "low" is
+      // the closest level on this bank's short questions and the cheapest stable
+      // reference. usage.reasoning_tokens is logged per call, so drift in what
+      // "low" means stays visible. Confirm per model with the reasoning-default
+      // detector (scripts/detect_reasoning_default.py) before adding a new model.
+      //
+      // include_venice_system_prompt=false stops Venice injecting its own ~1500
+      // token default system prompt. Without this the control/format blocks never
+      // run with an empty system prompt as intended, and the model's self-reported
+      // identity is Venice's persona rather than the model's own.
+      "params": {
+        "reasoning_effort": "low",
+        "extra_body": { "venice_parameters": { "include_venice_system_prompt": false } }
+      }
+    },
+    {
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      // Native Anthropic API, not via Venice. Only this route exposes Claude's
+      // reasoning as a token count: Venice's OpenAI-compatible endpoint returns the
+      // reasoning text (message.reasoning_content) but leaves the token count null,
+      // so reasoning_tokens drift-tracking is impossible there. Native Anthropic
+      // also sends no injected system prompt, so the empty-system control/format
+      // blocks run as intended without a vendor flag.
+      //
+      // reasoning_effort is pinned, not left to the provider default. Inspect maps
+      // it onto Anthropic's thinking: on 4.7+/5 models as native effort, on older
+      // models as a thinking budget_tokens via a fixed table. "low" is provisional
+      // — Haiku's default is unmeasured (the detector is OpenAI-only and cannot see
+      // Claude reasoning; scripts/detect_reasoning_default.py). usage.reasoning_tokens
+      // is logged per call.
+      "params": { "reasoning_effort": "low" }
+    }
+  ]
+}
