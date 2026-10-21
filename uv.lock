@@ -1021,6 +1021,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },
+    { name = "botocore" },
     { name = "httpx" },
     { name = "inspect-ai" },
     { name = "openai" },
@@ -1036,6 +1037,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=1.15.0" },
+    { name = "botocore", specifier = ">=1.43.75" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "inspect-ai", specifier = ">=0.3.266" },
     { name = "openai", specifier = ">=3.16.2" },
