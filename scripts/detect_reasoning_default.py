@@ -82,14 +82,19 @@ def reasoning_tokens(dump: dict) -> int | None:
 
 
 def call(client: OpenAI, model: str, prompt: str, effort: str | None, max_tokens: int):
-    """One completion. Returns (reasoning_tokens, error_str). Effort None = unset."""
-    kwargs = {} if effort is None else {"reasoning_effort": effort}
+    """One completion. Returns (reasoning_tokens, error_str). Effort None = unset.
+
+    reasoning_effort goes via extra_body rather than as a keyword: the SDK types it
+    as a fixed Literal, but we probe arbitrary effort strings (and want the server's
+    400 on an unsupported one), and extra_body reaches the request body identically.
+    """
+    extra_body = None if effort is None else {"reasoning_effort": effort}
     try:
         r = client.chat.completions.create(
             model=model,
             messages=[{"role": "user", "content": prompt}],
             max_completion_tokens=max_tokens,
-            **kwargs,
+            extra_body=extra_body,
         )
     except BadRequestError as exc:
         return None, str(exc)
