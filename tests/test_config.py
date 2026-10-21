@@ -136,6 +136,29 @@ def test_an_invalid_reasoning_effort_is_rejected():
         parse_spec(text)
 
 
+def test_a_model_can_unset_a_sampling_param_with_null():
+    # null in a model's params removes a run-level value for that model only, so a
+    # model that rejects temperature (e.g. a Claude 4.7+ model) gets it dropped.
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "params": {"temperature": null, "top_p": null}',
+    )
+    resolved = parse_spec(text).params_for(parse_spec(text).models[0])
+    assert resolved["temperature"] is None  # run-level 1.0 overridden back to unset
+    assert resolved["top_p"] is None
+    # a model that does not null it keeps the run-level default
+    assert parse_spec(VALID).params_for(parse_spec(VALID).models[0])["temperature"] == 1.0
+
+
+def test_a_reliability_param_cannot_be_nulled():
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "params": {"max_retries": null}',
+    )
+    with pytest.raises(ConfigError, match="cannot be null"):
+        parse_spec(text)
+
+
 def test_unknown_spec_key_is_rejected():
     text = VALID.replace('"samples": 20', '"samples": 20, "iterations": 3')
     with pytest.raises(ConfigError, match="unknown key"):

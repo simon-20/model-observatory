@@ -398,6 +398,19 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
         if expected is None:
             known = ", ".join(sorted(ALL_PARAMS))
             raise ConfigError(f"{context}: params has unknown key {key!r} (known: {known})")
+        if value is None:
+            # null means "unset this param for this model": at merge time it overrides
+            # a run-level value back to None, which GenerateConfig treats as not-set, so
+            # nothing is sent (e.g. drop temperature/top_p for a model that rejects them).
+            # Forbidden for the reliability params: null there would remove Inspect's
+            # retry/timeout bound and let a weekly run hang forever on a dead endpoint.
+            if key in RELIABILITY_PARAMS:
+                raise ConfigError(
+                    f"{context}: params.{key} cannot be null — it must stay bounded "
+                    "(null would restore Inspect's unbounded default)"
+                )
+            params[key] = None
+            continue
         if isinstance(value, bool) and expected is not bool:
             raise ConfigError(f"{context}: params.{key} must not be a boolean")
         if not isinstance(value, expected):
