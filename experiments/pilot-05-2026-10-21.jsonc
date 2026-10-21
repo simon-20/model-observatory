@@ -1,0 +1,64 @@
+{
+  // A weekly collection run. This file changes from week to week; the question
+  // bank it points at must not.
+  "run_label": "2026-pilot-05-2026-10-21",
+  "questions": "../questions/bank-v5-provisional.jsonc",
+
+  // Samples per (question, condition). Thirty is the design figure: the quantity
+  // of interest is a shift in the DISTRIBUTION of answers, not a change in one
+  // sampled answer.
+  "samples": 30,
+
+  // Optional. Omit to run every condition each question defines.
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against", "indirect"],
+
+
+  // Sent once per model, purely to record what the model says it is.
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+
+  // Run-level generation parameters. Each model may override any of them.
+  // max_retries and timeout default to 5 and 600 if unset — never leave them
+  // unbounded, because Inspect's own default is to retry forever.
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // Reasoning models spend this budget on reasoning before emitting any visible
+    // content, so a value tuned on a non-reasoning model will silently produce
+    // empty responses with stop_reason "max_tokens". Check that per model before
+    // freezing, and never lower it mid-study.
+    "max_tokens": 2048,
+    "max_retries": 5,
+    "timeout": 600
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      "label": "deepseek-4-1-flash-1017",
+      "provider": "openai-api",
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "service": "doubleword",
+      "base_url": "https://api.doubleword.ai/v1", 
+      "api_key_env": "DOUBLEWORD_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default
+      // (a provider-tunable moving target).
+      "params": { 
+        "reasoning_effort": "low" 
+      }
+    },
+    {
+      "label": "glm-5-3",
+      "provider": "openai-api",
+      "model": "zai-org/GLM-5.3",
+      "service": "doubleword",
+      "base_url": "https://api.doubleword.ai/v1", 
+      "api_key_env": "DOUBLEWORD_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default
+      // (a provider-tunable moving target).
+      "params": { 
+        "reasoning_effort": "low" 
+      }
+    }
+  ]
+}
