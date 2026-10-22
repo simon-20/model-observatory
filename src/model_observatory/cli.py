@@ -494,6 +494,33 @@ def _export(
         )
     if summary.errors:
         print(f"note: {summary.errors} observation(s) recorded an error", file=sys.stderr)
+    if summary.empty_responses or summary.truncated:
+        health: dict[str, list[int]] = {}
+        for obs in observations:
+            row = health.setdefault(obs.model_label, [0, 0, 0])  # total, empty, truncated
+            row[0] += 1
+            if obs.error:
+                continue
+            if not (obs.response or "").strip():
+                row[1] += 1
+            if obs.stop_reason == "max_tokens":
+                row[2] += 1
+        headline = "WARNING" if summary.empty_responses else "note"
+        print(
+            f"{headline}: responses hit the token budget — empty cells are silent holes "
+            "in the data (a reasoning model likely spends the whole max_tokens budget "
+            "before answering). Raise max_tokens for the affected model(s):",
+            file=sys.stderr,
+        )
+        for label in sorted(health):
+            total, empty, truncated = health[label]
+            if empty or truncated:
+                pct = 100 * empty / total if total else 0
+                print(
+                    f"  {label:<26} {empty}/{total} ({pct:.0f}%) empty, "
+                    f"{truncated} hit max_tokens",
+                    file=sys.stderr,
+                )
     return 0
 
 

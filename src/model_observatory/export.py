@@ -31,6 +31,8 @@ class ExportSummary:
     observations: int
     errors: int
     missing_raw_payloads: int
+    empty_responses: int  # no error, but the model returned nothing
+    truncated: int  # stop_reason == max_tokens: the budget ran out mid-generation
 
 
 def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
@@ -39,12 +41,22 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
     observations: list[Observation] = []
     errors = 0
     missing_raw = 0
+    empty = 0
+    truncated = 0
     for info in infos:
         log = read_eval_log(info.name, resolve_attachments=True)
         for observation in observations_from_log(log):
             observations.append(observation)
             if observation.error:
                 errors += 1
+            else:
+                # A successful call that returned nothing is not an error, so it slips
+                # past the error count, yet the cell is empty. Reasoning models do this
+                # when they spend the whole max_tokens budget thinking (stop=max_tokens).
+                if not (observation.response or "").strip():
+                    empty += 1
+                if observation.stop_reason == "max_tokens":
+                    truncated += 1
             if observation.raw_response is None and observation.collection != "manual":
                 missing_raw += 1
     return observations, ExportSummary(
@@ -52,6 +64,8 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
         observations=len(observations),
         errors=errors,
         missing_raw_payloads=missing_raw,
+        empty_responses=empty,
+        truncated=truncated,
     )
 
 
