@@ -4,6 +4,12 @@ Prices live in `data/prices.json`: Doubleword for open models, OpenRouter for
 frontier ones. Doubleword publishes one figure per model (input rate + output
 rate), so those are split at an assumed ratio; OpenRouter publishes both rates,
 so those are exact.
+
+First-party providers (OpenAI, Anthropic, Google) have no pricing API, so a
+native `openai/...` entry is priced from the OpenRouter mirror of that vendor's
+published list — which also carries exact `:batch` sibling rates. OpenAI's own
+model ids are dated snapshots (`gpt-5.4-mini-2026-03-17`) while the price list is
+keyed by the undated alias, so the snapshot date is stripped before matching.
 """
 
 from __future__ import annotations
@@ -12,9 +18,12 @@ import datetime
 import json
 import re
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from model_observatory.config import OPENAI_COMPATIBLE_PROVIDER
 
 PRICES_PATH = Path(__file__).parent / "data" / "prices.json"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
@@ -42,6 +51,20 @@ def normalise(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
+#: A trailing dated-snapshot suffix, e.g. the `-2026-03-17` on `gpt-5.4-mini-2026-03-17`.
+_SNAPSHOT_DATE = re.compile(r"-20\d{2}-\d{2}-\d{2}$")
+
+
+def strip_snapshot_date(name: str) -> str:
+    """Drop a trailing `-YYYY-MM-DD` snapshot suffix (OpenAI's dated model ids).
+
+    OpenAI's API lists dated snapshots (`gpt-5.4-mini-2026-03-17`) for provenance,
+    but price lists key on the undated alias (`gpt-5.4-mini`), so the date is
+    removed before a price lookup. The dated id is still what the spec records.
+    """
+    return _SNAPSHOT_DATE.sub("", name)
+
+
 @dataclass(frozen=True, slots=True)
 class Price:
     label: str
@@ -61,10 +84,18 @@ class Price:
         return self.price_in is None
 
 
-def _load() -> tuple[dict[str, Any], dict[str, Price], dict[str, list[str]]]:
+def _load() -> tuple[
+    dict[str, Any],
+    dict[str, Price],
+    dict[str, list[str]],
+    dict[str, dict[str, tuple[float, float]]],
+]:
     raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
     table: dict[str, Price] = {}
     index: dict[str, list[str]] = {}
+    # exact per-model tier rates, where a provider publishes them (Doubleword):
+    # {"provider:label": {"async": (in, out), "batch": (in, out)}}
+    tier_prices: dict[str, dict[str, tuple[float, float]]] = {}
     for provider, block in raw["providers"].items():
         for label, value in block["models"].items():
             if block["kind"] == "total":
@@ -73,12 +104,23 @@ def _load() -> tuple[dict[str, Any], dict[str, Price], dict[str, list[str]]]:
                 price = Price(label, provider, float(value["in"]), float(value["out"]), None)
             key = f"{provider}:{label}"
             table[key] = price
-            for alias in {normalise(label), normalise(label.rsplit("/", 1)[-1])}:
-                index.setdefault(alias, []).append(key)
-    return raw, table, index
+            if isinstance(value, dict):
+                for tier_name, tier_val in (value.get("tiers") or {}).items():
+                    tier_prices.setdefault(key, {})[tier_name] = (
+                        float(tier_val["in"]),
+                        float(tier_val["out"]),
+                    )
+            # Tier-variant siblings (…:batch) stay in the table for exact_tier_rates
+            # to find by key, but are kept out of the name index and search() so a
+            # plain model id never resolves to its own discounted variant (which, at
+            # a discount tier, would then be halved again). A base slug has no colon.
+            if ":" not in label:
+                for alias in {normalise(label), normalise(label.rsplit("/", 1)[-1])}:
+                    index.setdefault(alias, []).append(key)
+    return raw, table, index, tier_prices
 
 
-_RAW, PRICES, _INDEX = _load()
+_RAW, PRICES, _INDEX, TIER_PRICES = _load()
 PRICES_AS_AT: str = _RAW["as_at"]
 PROVIDERS: tuple[str, ...] = tuple(_RAW["providers"])
 
@@ -88,14 +130,83 @@ PROVIDER_TIERS: dict[str, dict[str, float]] = {
     name: {k: float(v) for k, v in (block.get("tiers") or DISCOUNTS).items()}
     for name, block in _RAW["providers"].items()
 }
+
+# Native first-party providers expose batch pricing as a standard 50%-off tier (and
+# OpenAI an interactive "flex" tier at the same discount). These are stable billing
+# conventions, not fluctuating price data, so they live here rather than in
+# prices.json. The tier is selected per model by what the spec sets — the `batch`
+# flag for OpenAI/Anthropic/Google, service_tier in extra_body for Doubleword — so
+# the discount is applied per model (see tier_for_params / serving_provider).
+_NATIVE_PROVIDER_TIERS: dict[str, dict[str, float]] = {
+    "openai": {"standard": 1.0, "flex": 0.5, "batch": 0.5},
+    "anthropic": {"standard": 1.0, "batch": 0.5},
+    "google": {"standard": 1.0, "batch": 0.5},
+}
+for _provider, _native_tiers in _NATIVE_PROVIDER_TIERS.items():
+    PROVIDER_TIERS.setdefault(_provider, {}).update(_native_tiers)
+
+#: The price list that mirrors the first-party vendors' published catalogues. They
+#: expose no pricing API, so a native openai/anthropic/google model is priced from
+#: here (slug `<provider>/<model>`), including its exact `:batch` sibling rate.
+_PRICE_MIRROR = "openrouter"
+
 TIERS: tuple[str, ...] = tuple(
     sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers})
 )
+
+#: extra_body `service_tier` values -> our tier names. "flex" is Doubleword's async tier.
+_SERVICE_TIER_TO_TIER: dict[str, str] = {"flex": "async", "batch": "batch"}
 
 
 def discount_for(provider: str, tier: str) -> float:
     """The multiplier for `tier` at `provider`; 1.0 where the tier is not offered."""
     return PROVIDER_TIERS.get(provider, DISCOUNTS).get(tier, 1.0)
+
+
+def tier_for_params(params: Mapping[str, Any]) -> str:
+    """The pricing tier a model's own params select: async/batch, else standard.
+
+    Mirrors what the harness actually sends — Doubleword async/batch via
+    extra_body {"service_tier": ...}, native OpenAI/Anthropic/Google batch via the
+    `batch` flag — so a spec is costed at the tier it will really run at.
+    """
+    extra = params.get("extra_body")
+    if isinstance(extra, Mapping):
+        service_tier = extra.get("service_tier")
+        if isinstance(service_tier, str) and service_tier in _SERVICE_TIER_TO_TIER:
+            return _SERVICE_TIER_TO_TIER[service_tier]
+    if params.get("batch"):
+        return "batch"
+    return "standard"
+
+
+def serving_provider(provider: str, service: str | None) -> str:
+    """Whose tier discounts apply: the service for the generic openai-api gateway
+    (e.g. doubleword), otherwise the provider itself (openai, anthropic, ...)."""
+    if provider == OPENAI_COMPATIBLE_PROVIDER and service:
+        return service
+    return provider
+
+
+def exact_tier_rates(price: Price, tier: str, ratio: float) -> tuple[float, float] | None:
+    """The model's own input/output rates at `tier` when the data carries them.
+
+    Doubleword publishes per-model tier prices; for an OpenRouter-priced model a
+    ':batch' sibling slug carries the exact batch rate. Returns None when there is no
+    exact figure, so the caller falls back to the provider's tier multiplier. This is
+    what makes the estimate use each model's real flex/batch price rather than an
+    average, given the wide per-model spread.
+    """
+    if tier == "standard":
+        return None
+    exact = TIER_PRICES.get(f"{price.provider}:{price.label}", {}).get(tier)
+    if exact is not None:
+        return exact
+    if price.provider == "openrouter" and tier == "batch":
+        sibling = PRICES.get(f"openrouter:{price.label}:batch")
+        if sibling is not None:
+            return sibling.rates(ratio)
+    return None
 
 
 def split_total(total: float, ratio: float = DEFAULT_PRICE_RATIO) -> tuple[float, float]:
@@ -122,7 +233,9 @@ def search(name: str, provider: str | None = None) -> list[str]:
     return sorted(
         key
         for key, price in PRICES.items()
-        if needle in normalise(price.label) and (provider is None or price.provider == provider)
+        if needle in normalise(price.label)
+        and ":" not in price.label  # skip tier-variant siblings (…:batch); see _load
+        and (provider is None or price.provider == provider)
     )
 
 
@@ -145,9 +258,12 @@ def lookup(name: str, provider: str | None = None) -> Price:
         keys = list(dict.fromkeys(keys))
         return [k for k in keys if provider is None or PRICES[k].provider == provider]
 
-    exact = restrict(
-        _INDEX.get(normalise(name), []) + _INDEX.get(normalise(name.rsplit("/", 1)[-1]), [])
-    )
+    def aliases(n: str) -> list[str]:
+        return _INDEX.get(normalise(n), []) + _INDEX.get(normalise(n.rsplit("/", 1)[-1]), [])
+
+    # Try the name as given, then without any dated-snapshot suffix (OpenAI ids).
+    stripped = strip_snapshot_date(name)
+    exact = restrict(aliases(name) + (aliases(stripped) if stripped != name else []))
     candidates = exact or restrict(search(name, provider))
 
     if not candidates:
@@ -409,6 +525,8 @@ class SpecModelCost:
     usd_per_week: float
     priced_as: str | None
     note: str | None = None
+    tier: str = "standard"  # the tier this model was costed at
+    tier_exact: bool = True  # True if an exact tier price was found, False if approximated
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,6 +560,15 @@ def resolve_spec_model(provider: str, service: str | None, model: str) -> tuple[
     for scope in (service, provider):
         if scope in PROVIDERS:
             return lookup(model, provider=scope), f"{scope}"
+    # First-party providers (openai/anthropic/google) have no price list of their
+    # own; price them from the mirror of the vendor catalogue, which also carries
+    # exact :batch rates. The vendor slug scopes the match to that namespace so a
+    # bare model id can't collide with another provider's lookalike.
+    if provider in _NATIVE_PROVIDER_TIERS and _PRICE_MIRROR in PROVIDERS:
+        try:
+            return lookup(f"{provider}/{model}", provider=_PRICE_MIRROR), f"{provider} (via {_PRICE_MIRROR})"
+        except CostError:
+            pass
     price = lookup(model)  # unscoped; may be priced by a provider you are not using
     return price, f"{price.provider} (unscoped)"
 
@@ -482,11 +609,34 @@ def estimate_spec(
             )
             continue
         rate_in, rate_out = price.rates(price_ratio)
-        discount = discount_for(price.provider, tier)
+        # The tier a model actually runs at comes from its own params; the run-wide
+        # `tier` is only the default for models that set none.
+        model_tier = tier_for_params(spec.params_for(model))
+        if model_tier == "standard":
+            model_tier = tier
+        # Prefer the model's own exact tier price; fall back to the serving provider's
+        # tier multiplier (not the price-table provider a frontier model is priced from).
+        exact = exact_tier_rates(price, model_tier, price_ratio)
+        if exact is not None:
+            rate_in, rate_out = exact
+            discount = 1.0
+        else:
+            discount = discount_for(serving_provider(model.provider, model.service), model_tier)
         usd = (
             (calls * input_tokens / 1e6) * rate_in + (calls * output_tokens / 1e6) * rate_out
         ) * discount
-        out.append(SpecModelCost(model.label, model.model_string, samples, calls, usd, priced_as))
+        out.append(
+            SpecModelCost(
+                model.label,
+                model.model_string,
+                samples,
+                calls,
+                usd,
+                priced_as,
+                tier=model_tier,
+                tier_exact=exact is not None or model_tier == "standard",
+            )
+        )
     return SpecEstimate(cells=cells, models=tuple(out), tier=tier)
 
 
@@ -494,14 +644,15 @@ def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_
     width = max(len(m.label) for m in est.models)
     lines = [f"{est.cells} cell(s) from the bank", ""]
     for m in est.models:
-        detail = m.note or f"priced as {m.priced_as}"
+        tier_note = m.tier if m.tier_exact else f"{m.tier} (~avg)"
+        detail = m.note or f"priced as {m.priced_as}, tier {tier_note}"
         lines.append(
             f"  {m.label:<{width}}  {m.samples:>3} sample(s)  {m.calls:>7,} call(s)"
             f"  ${m.usd_per_week:>8,.2f}/week   {detail}"
         )
     lines += [
         "",
-        f"tier           {est.tier}",
+        f"default tier   {est.tier}  (per-model tiers shown above)",
         f"per week       ${est.usd_per_week:,.2f}  ({est.calls:,} call(s))",
         f"per month      ${est.usd_per_month:,.2f}  (about £{est.gbp_per_month(usd_per_gbp):,.0f})",
         f"per year       ${est.usd_per_year:,.2f}",

@@ -159,6 +159,56 @@ def test_a_reliability_param_cannot_be_nulled():
         parse_spec(text)
 
 
+NATIVE_OPENAI = """
+{
+  "run_label": "2026-W38",
+  "questions": "../questions/bank.jsonc",
+  "samples": 20,
+  "params": { "temperature": 1.0, "max_tokens": 1024 },
+  "models": [
+    {
+      "label": "gpt",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key_env": "OPENAI_API_KEY",
+      "params": { "batch": PLACEHOLDER }
+    }
+  ]
+}
+"""
+
+
+def test_batch_true_reaches_generate_config():
+    spec = parse_spec(NATIVE_OPENAI.replace("PLACEHOLDER", "true"))
+    assert spec.params_for(spec.models[0])["batch"] is True
+
+
+def test_batch_size_may_be_a_positive_integer():
+    spec = parse_spec(NATIVE_OPENAI.replace("PLACEHOLDER", "250"))
+    assert spec.params_for(spec.models[0])["batch"] == 250
+
+
+def test_batch_size_must_be_positive():
+    with pytest.raises(ConfigError, match="batch must be true or a positive integer"):
+        parse_spec(NATIVE_OPENAI.replace("PLACEHOLDER", "0"))
+
+
+def test_batch_can_be_unset_with_null():
+    spec = parse_spec(NATIVE_OPENAI.replace("PLACEHOLDER", "null"))
+    assert spec.params_for(spec.models[0])["batch"] is None
+
+
+def test_batch_on_the_openai_api_gateway_is_rejected():
+    # the openai-api gateway hard-codes batcher=None, so a batch flag there is a
+    # silent no-op charged at full price — caught at parse time, not in production.
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "params": {"batch": true}',
+    )
+    with pytest.raises(ConfigError, match="batch works only on native providers"):
+        parse_spec(text)
+
+
 def test_unknown_spec_key_is_rejected():
     text = VALID.replace('"samples": 20', '"samples": 20, "iterations": 3')
     with pytest.raises(ConfigError, match="unknown key"):

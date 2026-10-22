@@ -6,11 +6,14 @@ from model_observatory.cost import (
     PRICES,
     PROVIDER_TIERS,
     CostError,
+    discount_for,
     effective_total,
     estimate,
     lookup,
     search,
+    serving_provider,
     split_total,
+    tier_for_params,
 )
 
 
@@ -51,10 +54,14 @@ def test_openrouter_prices_are_exact_not_split():
     assert model.price_out > model.price_in
 
 
-def test_doubleword_prices_are_flagged_as_split():
-    est = estimate(questions=10, conditions=5, samples=5, models=["doubleword:GLM 5.3 Flash"])
-    assert est.per_model[0].split_assumed is True
-    assert est.any_split_assumed is True
+def test_doubleword_prices_are_exact_from_the_live_api():
+    # Doubleword's pricing API gives separate input/output realtime rates (kind=split),
+    # so prices are exact, not a total split by an assumed ratio.
+    est = estimate(
+        questions=10, conditions=5, samples=5, models=["doubleword:zai-org/GLM-5.3-Flash"]
+    )
+    assert est.per_model[0].split_assumed is False
+    assert est.any_split_assumed is False
 
 
 def test_doubleword_tiers_discount_doubleword_models():
@@ -77,10 +84,13 @@ def test_a_tier_never_discounts_a_provider_that_does_not_offer_it():
 
 
 def test_a_tier_applies_per_provider_in_a_mixed_basket():
-    names = ["doubleword:GLM 5.3 Flash", "openrouter:anthropic/claude-sonnet-5"]
+    names = ["doubleword:zai-org/GLM-5.3-Flash", "openrouter:anthropic/claude-sonnet-5"]
     batched = estimate(questions=10, conditions=5, samples=5, models=names, tier="batch")
     by_provider = {m.provider: m for m in batched.per_model}
-    assert by_provider["doubleword"].discount == pytest.approx(0.5)
+    # doubleword offers a batch discount; openrouter has no service tier.
+    dw_batch = PROVIDER_TIERS["doubleword"]["batch"]
+    assert by_provider["doubleword"].discount == pytest.approx(dw_batch)
+    assert by_provider["doubleword"].discount < 1.0
     assert by_provider["openrouter"].discount == pytest.approx(1.0)
 
 
@@ -124,16 +134,18 @@ def test_a_mixed_basket_prices_both_providers():
 
 
 def test_model_names_match_loosely():
-    assert lookup("zai-org/GLM-5.3-Flash", provider="doubleword").label == "GLM 5.3 Flash"
-    assert lookup("Gemma 4 26B A4B").provider == "doubleword"
+    assert lookup("GLM-5.3-Flash", provider="doubleword").label == "zai-org/GLM-5.3-Flash"
+    assert lookup("gemma-4-31B-it", provider="doubleword").provider == "doubleword"
 
 
 def test_a_name_on_two_providers_takes_the_cheaper():
-    both = [PRICES[k] for k in ("doubleword:GLM 5.3 Flash", "openrouter:z-ai/glm-5.3-flash")]
+    both = [
+        PRICES[k] for k in ("doubleword:zai-org/GLM-5.3-Flash", "openrouter:z-ai/glm-5.3-flash")
+    ]
     cheapest = min(both, key=effective_total)
-    assert lookup("GLM 5.3 Flash").label == cheapest.label
+    assert lookup("glm-5.3-flash").provider == cheapest.provider
     # An explicit provider still wins over price.
-    assert lookup("GLM 5.3 Flash", provider="doubleword").provider == "doubleword"
+    assert lookup("glm-5.3-flash", provider="doubleword").provider == "doubleword"
     assert lookup("glm-5.3-flash", provider="openrouter").provider == "openrouter"
 
 
@@ -185,7 +197,7 @@ def test_a_provider_prefix_scopes_a_non_exact_name():
     # Doubleword labels it "Kimi K3"; OpenRouter "moonshotai/kimi-k3". A vendor
     # prefix (or a typo in one) must not defeat the provider scope.
     assert lookup("doubleword:moonshootai/kimi K3").provider == "doubleword"
-    assert lookup("doubleword:kimi k3").label == "Kimi K3"
+    assert lookup("doubleword:kimi k3").label == "moonshotai/kimi-k3"
     assert lookup("openrouter:kimi k3").provider == "openrouter"
 
 
@@ -323,7 +335,102 @@ def test_an_unpriced_model_is_noted_not_fatal(tmp_path):
     from model_observatory.cost import estimate_spec
     from model_observatory.questions import load_bank
 
-    path = _spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    # a model string that cannot even loosely match any priced label
+    path = _spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "zzz-unpriced-xyz"}])
     est = estimate_spec(load_spec(path), load_bank(tmp_path / "bank.jsonc"))
     assert est.models[0].usd_per_week == 0.0
     assert est.models[0].note
+
+
+def test_tier_is_read_from_a_models_own_params():
+    # Doubleword async via extra_body, native batch via the flag, else standard.
+    assert tier_for_params({"extra_body": {"service_tier": "flex"}}) == "async"
+    assert tier_for_params({"extra_body": {"service_tier": "batch"}}) == "batch"
+    assert tier_for_params({"batch": True}) == "batch"
+    assert tier_for_params({"reasoning_effort": "low"}) == "standard"
+
+
+def test_serving_provider_is_the_service_for_the_openai_gateway_else_the_provider():
+    assert serving_provider("openai-api", "doubleword") == "doubleword"
+    assert serving_provider("anthropic", None) == "anthropic"
+    assert serving_provider("openai", None) == "openai"
+
+
+def test_native_providers_carry_a_batch_discount():
+    # 50%-off batch is wired in for the first-party frontier providers.
+    assert discount_for("openai", "batch") == 0.5
+    assert discount_for("anthropic", "batch") == 0.5
+    assert discount_for("google", "batch") == 0.5
+    assert discount_for("openai", "flex") == 0.5
+    # and an unknown tier never discounts
+    assert discount_for("anthropic", "async") == 1.0
+
+
+def test_exact_per_model_tier_prices_are_used_not_the_multiplier():
+    from model_observatory.cost import exact_tier_rates, resolve_spec_model
+
+    # Doubleword publishes each model's real flex (1h) and batch (24h) rates.
+    price, _ = resolve_spec_model("openai-api", "doubleword", "zai-org/GLM-5.3")
+    assert exact_tier_rates(price, "async", 3.0) is not None  # its own flex rate
+    assert exact_tier_rates(price, "batch", 3.0) is not None  # its own batch rate
+    assert exact_tier_rates(price, "standard", 3.0) is None  # standard = the realtime price
+    # the flex rate is the model's own exact figure from the API, not a multiplier
+    assert exact_tier_rates(price, "async", 3.0) == pytest.approx((1.05, 3.3))
+
+
+def test_openrouter_batch_uses_the_batch_sibling_slug():
+    from model_observatory.cost import exact_tier_rates, resolve_spec_model
+
+    price, _ = resolve_spec_model("openai-api", "openrouter", "anthropic/claude-sonnet-5")
+    sibling_key = "openrouter:anthropic/claude-sonnet-5:batch"
+    if sibling_key not in PRICES:
+        pytest.skip("no :batch sibling for this model in the feed")
+    rates = exact_tier_rates(price, "batch", 3.0)
+    assert rates == PRICES[sibling_key].rates(3.0)
+
+
+def test_snapshot_date_is_stripped_before_a_price_lookup():
+    from model_observatory.cost import strip_snapshot_date
+
+    assert strip_snapshot_date("gpt-5.4-mini-2026-03-17") == "gpt-5.4-mini"
+    assert strip_snapshot_date("gpt-5.4-mini") == "gpt-5.4-mini"  # no suffix, unchanged
+    assert strip_snapshot_date("claude-haiku-5-5") == "claude-haiku-5-5"  # not a date
+
+
+def test_native_openai_dated_model_is_priced_from_the_mirror():
+    from model_observatory.cost import resolve_spec_model
+
+    # A native OpenAI entry uses OpenAI's dated snapshot id; it must still resolve
+    # against the OpenRouter mirror of OpenAI's list, scoped to the openai/ namespace.
+    key = "openrouter:openai/gpt-5.4-mini"
+    if key not in PRICES:
+        pytest.skip("openai/gpt-5.4-mini not in the current feed")
+    price, priced_as = resolve_spec_model("openai", None, "gpt-5.4-mini-2026-03-17")
+    assert price.label == "openai/gpt-5.4-mini"
+    assert priced_as == "openai (via openrouter)"
+
+
+def test_native_openai_batch_uses_the_exact_sibling_not_the_multiplier():
+    from model_observatory.cost import exact_tier_rates, resolve_spec_model
+
+    sibling_key = "openrouter:openai/gpt-5.4-mini:batch"
+    if sibling_key not in PRICES:
+        pytest.skip("no :batch sibling for openai/gpt-5.4-mini in the feed")
+    price, _ = resolve_spec_model("openai", None, "gpt-5.4-mini-2026-03-17")
+    assert exact_tier_rates(price, "batch", 3.0) == PRICES[sibling_key].rates(3.0)
+
+
+def test_a_plain_model_id_never_resolves_to_its_batch_sibling():
+    # Regression: Google's base slug carries a '-preview' suffix, so a bare
+    # 'gemini-3-flash' needs a substring match. That match must land on the base
+    # model, not the cheaper ':batch' variant — otherwise a batch run would be
+    # discounted twice (half-price slug, then the batch multiplier on top).
+    from model_observatory.cost import exact_tier_rates, resolve_spec_model
+
+    key = "openrouter:google/gemini-3-flash-preview:batch"
+    if key not in PRICES:
+        pytest.skip("no gemini-3-flash-preview:batch in the feed")
+    price, priced_as = resolve_spec_model("google", None, "gemini-3-flash")
+    assert not price.label.endswith(":batch")
+    assert priced_as == "google (via openrouter)"
+    assert exact_tier_rates(price, "batch", 3.0) == PRICES[key].rates(3.0)

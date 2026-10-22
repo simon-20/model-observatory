@@ -86,7 +86,23 @@ REASONING_VALUES: Mapping[str, frozenset[str]] = {
     "reasoning_mode": frozenset({"standard", "pro"}),
 }
 
-ALL_PARAMS = {**SAMPLING_PARAMS, **RELIABILITY_PARAMS, **PASSTHROUGH_PARAMS, **REASONING_PARAMS}
+#: Batch submission. Maps onto GenerateConfig.batch. `true` pools this model's
+#: requests into the provider's Batch API (~50% cheaper, up to a 24h SLA); an int
+#: sets the batch size. Native providers only — the openai-api gateway hard-codes
+#: batcher=None, so batch there is a silent no-op (rejected in _parse_model). Kept
+#: off by default; enabled per model once a provenance probe confirms the Batch API
+#: preserves every field decision 4 stores (raw_response, provider_usage, etc.).
+BATCH_PARAMS: Mapping[str, type | tuple[type, ...]] = {
+    "batch": (bool, int),
+}
+
+ALL_PARAMS = {
+    **SAMPLING_PARAMS,
+    **RELIABILITY_PARAMS,
+    **PASSTHROUGH_PARAMS,
+    **REASONING_PARAMS,
+    **BATCH_PARAMS,
+}
 
 #: Applied when the spec does not say otherwise.
 DEFAULT_PARAMS: Mapping[str, object] = {
@@ -334,6 +350,12 @@ def _parse_model(entry: object, context: str) -> ModelSpec:
         raise ConfigError(f'{context}: provider \'manual\' requires "collection": "manual"')
 
     params = _parse_params(entry.get("params"), context)
+    if params.get("batch") and provider == OPENAI_COMPATIBLE_PROVIDER:
+        raise ConfigError(
+            f"{context}: params.batch works only on native providers (e.g. provider "
+            f"'openai'); the '{OPENAI_COMPATIBLE_PROVIDER}' gateway cannot batch, so it "
+            "would be a silent no-op charged at full price"
+        )
 
     samples = entry.get("samples")
     if samples is not None:
@@ -411,10 +433,13 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
                 )
             params[key] = None
             continue
-        if isinstance(value, bool) and expected is not bool:
+        expected_types = expected if isinstance(expected, tuple) else (expected,)
+        if isinstance(value, bool) and bool not in expected_types:
             raise ConfigError(f"{context}: params.{key} must not be a boolean")
         if not isinstance(value, expected):
             raise ConfigError(f"{context}: params.{key} has the wrong type")
+        if key == "batch" and isinstance(value, int) and not isinstance(value, bool) and value < 1:
+            raise ConfigError(f"{context}: params.batch must be true or a positive integer batch size")
         if key == "stop_seqs":
             assert isinstance(value, list)
             for i, item in enumerate(value):

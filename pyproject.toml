@@ -11,7 +11,7 @@ dependencies = [
     "anthropic>=1.15.0",
     "botocore>=1.43.75",
     "httpx>=0.28.1",
-    "inspect-ai>=0.3.266",
+    "inspect-ai>=0.3.283",
     "openai>=3.16.2",
 ]
 
