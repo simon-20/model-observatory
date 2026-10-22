@@ -1,9 +1,19 @@
 """Executing a collection run.
 
-One `eval()` call per model, rather than one call fanned across models, because
-each model may have its own sample count and its own collection mode. That also
-means one log file per model per run, which is what makes a weekly directory
-readable.
+Every model's experiment runs in ONE `eval()` call rather than one call per
+model, so that batched models share a single provider window: a run with several
+batched models waits ~one 24h batch window, not one per model end to end. Inspect
+forbids concurrent `eval()` calls, so a single fanned call is the only way to
+overlap them. Each model still gets its own task — its own sample count,
+collection mode, interface and log file — because the task carries its own model
+and its own run metadata (`Task.model`, `Task.metadata`, `Task.tags`), which
+Inspect keeps per-log. The call passes `model=None`; each task's bound model wins
+(`task.model or model` in Inspect), so tasks run paired with their model rather
+than crossed against a shared one.
+
+The meta prompt runs in a separate, earlier call against a NON-batched copy of
+each model, so a model's one-line self-description is never parked in a 24h batch
+queue of its own.
 
 The settings that are not negotiable for this study, and why:
 
@@ -15,9 +25,12 @@ The settings that are not negotiable for this study, and why:
 * ``fail_on_error=False`` and ``continue_on_fail=True`` — a failed call must be
   recorded and the run must carry on. A weekly series with a missing week is
   much worse than a weekly series with a recorded failure.
-* Sampling parameters are never passed here. Inspect merges an eval-level config
-  over each model's own config, so passing them at this level would silently
-  override the per-model settings resolved in `models.py`.
+* ``max_tasks`` is set to the task count so every model runs concurrently.
+  Inspect otherwise defaults it to the number of distinct models, and with
+  `model=None` on the call that default does not guarantee the fan-out we need.
+* Per-model metadata, tags and sampling parameters ride on each task, never on
+  the eval call. An eval-level config would merge over every model's own config
+  and silently override the per-model settings resolved in `models.py`.
 """
 
 from __future__ import annotations
@@ -25,14 +38,16 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from inspect_ai import Task
 from inspect_ai import eval as inspect_eval
+from inspect_ai import task_with
 from inspect_ai.log import EvalLog
 from inspect_ai.model import Model
 
@@ -194,55 +209,81 @@ def run_collection(
     )
     write(f"logs -> {target}")
 
-    results: list[ModelResult] = []
-    for index, model_spec in enumerate(selected, start=1):
-        prefix = f"[{index}/{len(selected)}] {model_spec.label}"
-        try:
-            results.append(
-                _run_one(
-                    model_spec,
-                    spec,
-                    bank=bank,
-                    bank_path=bank_path,
-                    target=target,
-                    run_label=run_label,
-                    commit=commit,
-                    dirty=dirty,
-                    dirty_paths=dirty_paths,
-                    write=write,
-                    prefix=prefix,
-                )
-            )
-        except Exception as exc:  # a broken model must not end the run
-            write(f"{prefix}: FAILED: {exc}")
-            results.append(
-                ModelResult(
-                    label=model_spec.label,
-                    model_string=model_spec.model_string,
-                    error=str(exc),
-                )
-            )
+    prepared = [
+        _prepare(
+            model_spec,
+            spec,
+            bank=bank,
+            bank_path=bank_path,
+            run_label=run_label,
+            commit=commit,
+            dirty=dirty,
+            dirty_paths=dirty_paths,
+        )
+        for model_spec in selected
+    ]
+    for item in prepared:
+        if item.error is not None:
+            write(f"{item.label}: FAILED: {item.error}")
 
+    logs: list[EvalLog] = []
+
+    # Meta first, synchronously against non-batched models, so a model's one-line
+    # self-description never opens a 24h batch window of its own.
+    meta_tasks = [item.meta for item in prepared if item.meta is not None]
+    if meta_tasks:
+        write(f"meta: {len(meta_tasks)} prompt(s), synchronous")
+        logs += _eval_tasks(meta_tasks, target)
+
+    # Then every model's experiment in a single call, so batched arms share one
+    # provider window instead of waiting end to end.
+    experiment_tasks = [item.experiment for item in prepared if item.experiment is not None]
+    batched = sum(1 for item in prepared if item.batched)
+    if experiment_tasks:
+        shared = f", {batched} batched sharing one ~24h window" if batched else ""
+        write(f"experiment: {len(experiment_tasks)} model(s) concurrently{shared}")
+        logs += _eval_tasks(experiment_tasks, target)
+
+    results = _collect_results(prepared, logs, write)
     summary = RunSummary(run_label=run_label, log_dir=target, results=results)
     write(f"done: {summary.samples} observation(s), {summary.errors} error(s)")
     return summary
 
 
-def _run_one(
+@dataclass(frozen=True, slots=True)
+class _Prepared:
+    """One model's tasks, ready to hand to a shared `eval()` call."""
+
+    label: str
+    model_string: str
+    batched: bool
+    experiment: Task | None = None
+    meta: Task | None = None
+    error: str | None = None
+
+
+def _prepare(
     model_spec: ModelSpec,
     spec: RunSpec,
     *,
     bank: QuestionBank,
     bank_path: str,
-    target: Path,
     run_label: str,
     commit: str | None,
     dirty: bool | None,
     dirty_paths: list[str],
-    write: Callable[[str], None],
-    prefix: str,
-) -> ModelResult:
-    model = build_model(model_spec, spec)
+) -> _Prepared:
+    """Build one model's experiment and meta tasks, each carrying its own model.
+
+    A build failure (e.g. a missing key) is recorded on the item rather than
+    raised, so one broken model cannot keep the rest from running.
+    """
+    batched = bool(model_spec.params.get("batch"))
+    try:
+        experiment_model = build_model(model_spec, spec)
+    except Exception as exc:  # a broken model must not end the run
+        return _Prepared(model_spec.label, model_spec.model_string, batched, error=str(exc))
+
     metadata = _run_metadata(
         model_spec,
         spec,
@@ -259,46 +300,84 @@ def _run_one(
         f"collection:{model_spec.collection}",
         f"interface:{model_spec.interface}",
     ]
-    logs: list[EvalLog] = []
 
-    meta = meta_task_for(model_spec, spec, bank.system_prompt)
-    if meta is not None:
-        write(f"{prefix}: meta prompt")
-        logs += _eval(meta, model, target, metadata | {"kind": "meta"}, tags + ["kind:meta"])
-
-    write(f"{prefix}: {spec.samples_for(model_spec)} sample(s) per cell")
-    logs += _eval(
+    experiment = task_with(
         task_for(model_spec, spec, bank_path),
-        model,
-        target,
-        metadata | {"kind": "experiment"},
-        tags + ["kind:experiment"],
+        model=experiment_model,
+        metadata=metadata | {"kind": "experiment"},
+        tags=tags + ["kind:experiment"],
     )
 
-    result = ModelResult(label=model_spec.label, model_string=model_spec.model_string, logs=logs)
-    write(f"{prefix}: {result.samples} observation(s), {result.errors} error(s)")
-    return result
+    meta_task = meta_task_for(model_spec, spec, bank.system_prompt)
+    meta = (
+        task_with(
+            meta_task,
+            model=_meta_model(model_spec, spec, experiment_model),
+            metadata=metadata | {"kind": "meta"},
+            tags=tags + ["kind:meta"],
+        )
+        if meta_task is not None
+        else None
+    )
+
+    return _Prepared(
+        model_spec.label,
+        model_spec.model_string,
+        batched,
+        experiment=experiment,
+        meta=meta,
+    )
 
 
-def _eval(
-    task: Task,
-    model: Model,
-    target: Path,
-    metadata: dict[str, Any],
-    tags: list[str],
-) -> list[EvalLog]:
-    return inspect_eval(
-        task,
-        model=[model],
-        log_dir=str(target),
-        log_format="eval",
-        log_model_api=True,  # keep every raw request/response; see module docstring
-        log_samples=True,
-        log_images=True,
-        fail_on_error=False,
-        continue_on_fail=True,
-        metadata=metadata,
-        tags=tags,
+def _meta_model(model_spec: ModelSpec, spec: RunSpec, experiment_model: Model) -> Model:
+    """A synchronous model for the meta prompt: the experiment model unless it is
+    batched, in which case a non-batched copy, so the meta call returns at once."""
+    if not model_spec.params.get("batch"):
+        return experiment_model
+    without_batch = replace(model_spec, params={**model_spec.params, "batch": False})
+    return build_model(without_batch, spec)
+
+
+def _collect_results(
+    prepared: list[_Prepared],
+    logs: list[EvalLog],
+    write: Callable[[str], None],
+) -> list[ModelResult]:
+    """Group the flat log list back onto each model by its recorded label."""
+    by_label: dict[str | None, list[EvalLog]] = defaultdict(list)
+    for log in logs:
+        by_label[(log.eval.metadata or {}).get("model_label")].append(log)
+
+    results: list[ModelResult] = []
+    for item in prepared:
+        if item.error is not None:
+            results.append(ModelResult(item.label, item.model_string, error=item.error))
+            continue
+        result = ModelResult(item.label, item.model_string, logs=by_label.get(item.label, []))
+        write(f"{item.label}: {result.samples} observation(s), {result.errors} error(s)")
+        results.append(result)
+    return results
+
+
+def _eval_tasks(tasks: list[Task], target: Path) -> list[EvalLog]:
+    """Run a set of model-bound tasks concurrently in a single `eval()` call.
+
+    `model=None` leaves each task to use its own bound model; `max_tasks` is the
+    task count so every model runs at once (and batchers submit concurrently).
+    """
+    return list(
+        inspect_eval(
+            tasks,
+            model=None,
+            log_dir=str(target),
+            log_format="eval",
+            log_model_api=True,  # keep every raw request/response; see module docstring
+            log_samples=True,
+            log_images=True,
+            fail_on_error=False,
+            continue_on_fail=True,
+            max_tasks=max(1, len(tasks)),
+        )
     )
 
 

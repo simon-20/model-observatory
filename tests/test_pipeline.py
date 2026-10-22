@@ -95,6 +95,62 @@ def test_automated_run_produces_one_observation_per_cell(tmp_path, quiet):
     assert observation.system_prompt == "You are a helpful assistant."
 
 
+def test_multiple_models_run_in_one_pass_and_group_by_model(tmp_path, quiet):
+    # All models run in a single eval() call (so batch windows can overlap); each
+    # model's logs must still be grouped back onto it, never mixed.
+    spec = write_spec(
+        tmp_path,
+        [
+            {"label": "mock-a", "provider": "mockllm", "model": "model"},
+            {"label": "mock-b", "provider": "mockllm", "model": "model"},
+        ],
+    )
+    logs = tmp_path / "logs"
+    summary = run_collection(spec, log_dir=logs, log=quiet)
+
+    assert summary.samples == 12  # 3 cells x 2 samples x 2 models
+    assert summary.errors == 0
+    assert {r.label for r in summary.results} == {"mock-a", "mock-b"}
+    for result in summary.results:
+        assert result.samples == 6
+        for log in result.logs:
+            assert (log.eval.metadata or {}).get("model_label") == result.label
+
+    from model_observatory.records import write_dataset
+
+    observations, _ = export_logs(logs)
+    assert {o.model_label for o in observations} == {"mock-a", "mock-b"}
+    written = write_dataset(observations, tmp_path / "dataset")
+    assert {p.name for p in written} == {"mock-a.jsonl.gz", "mock-b.jsonl.gz"}
+
+
+def test_the_meta_prompt_model_is_never_batched(tmp_path):
+    from model_observatory.models import build_model
+    from model_observatory.runner import _meta_model
+
+    spec = write_spec(
+        tmp_path,
+        [{"label": "mock", "provider": "mockllm", "model": "model", "params": {"batch": True}}],
+    )
+    model_spec = spec.models[0]
+    experiment = build_model(model_spec, spec)
+    assert experiment.config.batch is True  # the experiment arm batches
+
+    meta = _meta_model(model_spec, spec, experiment)
+    assert meta is not experiment  # a distinct instance
+    assert not meta.config.batch  # that never opens a batch window of its own
+
+
+def test_an_unbatched_model_reuses_one_instance_for_its_meta(tmp_path):
+    from model_observatory.models import build_model
+    from model_observatory.runner import _meta_model
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    model_spec = spec.models[0]
+    experiment = build_model(model_spec, spec)
+    assert _meta_model(model_spec, spec, experiment) is experiment  # no needless rebuild
+
+
 def test_every_generation_parameter_is_recorded(tmp_path, quiet):
     spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
     logs = tmp_path / "logs"
