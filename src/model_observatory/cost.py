@@ -1,9 +1,9 @@
 """Approximate cost of a weekly collection run.
 
-Prices live in `data/prices.json`: Doubleword for open models, OpenRouter for
-frontier ones. Doubleword publishes one figure per model (input rate + output
-rate), so those are split at an assumed ratio; OpenRouter publishes both rates,
-so those are exact.
+Prices live in `data/prices.json`: Doubleword and Venice for open models,
+OpenRouter for frontier ones. Doubleword publishes one figure per model (input
+rate + output rate), so those are split at an assumed ratio; OpenRouter and Venice
+publish both rates, so those are exact.
 
 First-party providers (OpenAI, Anthropic, Google) have no pricing API, so a
 native `openai/...` entry is priced from the OpenRouter mirror of that vendor's
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import re
 import urllib.request
 from collections.abc import Mapping
@@ -27,6 +28,10 @@ from model_observatory.config import OPENAI_COMPATIBLE_PROVIDER
 
 PRICES_PATH = Path(__file__).parent / "data" / "prices.json"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
+VENICE_MODELS_URL = "https://api.venice.ai/api/v1/models?type=text"
+#: Venice needs an authenticated key; it is read from here and sent only in the
+#: request header, never logged, returned or written to the price file.
+VENICE_API_KEY_ENV = "VENICE_MODEL_OBSERVATORY_API_KEY"
 
 #: Fallback when a provider declares no tiers of its own.
 DISCOUNTS = {"standard": 1.0}
@@ -484,8 +489,50 @@ def format_price_table(provider: str | None = None, contains: str | None = None)
     return "\n".join(rows)
 
 
-def refresh_prices(doubleword: dict[str, float] | None = None) -> int:
-    """Re-pull OpenRouter prices into the data file. Returns the model count."""
+def _parse_venice_payload(payload: Any) -> dict[str, dict[str, float]]:
+    """Venice model list -> {id: {"in": usd_per_1M, "out": usd_per_1M}}.
+
+    Prices sit at `model_spec.pricing.{input,output}.usd`, already in USD per
+    million tokens. Models with no positive price are skipped, as for OpenRouter.
+    """
+    models: dict[str, dict[str, float]] = {}
+    for model in payload.get("data", []):
+        try:
+            pricing = model["model_spec"]["pricing"]
+            price_in = float(pricing["input"]["usd"])
+            price_out = float(pricing["output"]["usd"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if price_in <= 0 and price_out <= 0:
+            continue
+        models[model["id"]] = {"in": round(price_in, 4), "out": round(price_out, 4)}
+    return models
+
+
+def fetch_venice_prices() -> dict[str, dict[str, float]]:
+    """Pull Venice's per-model input/output prices (USD per million tokens).
+
+    The key is read from `VENICE_API_KEY_ENV` and sent only in the Authorization
+    header — never logged, returned or written to the price file.
+    """
+    key = os.environ.get(VENICE_API_KEY_ENV)
+    if not key:
+        raise CostError(f"{VENICE_API_KEY_ENV} is not set, so Venice prices cannot be fetched")
+    request = urllib.request.Request(
+        VENICE_MODELS_URL,
+        headers={"Authorization": f"Bearer {key}", "User-Agent": "model-observatory"},
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        payload = json.load(response)
+    return _parse_venice_payload(payload)
+
+
+def refresh_prices(
+    doubleword: dict[str, float] | None = None,
+    venice: dict[str, dict[str, float]] | None = None,
+) -> int:
+    """Re-pull OpenRouter prices into the data file, and write Doubleword/Venice
+    prices passed in. Returns the OpenRouter model count."""
     raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
     request = urllib.request.Request(OPENROUTER_URL, headers={"User-Agent": "model-observatory"})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
@@ -512,6 +559,16 @@ def refresh_prices(doubleword: dict[str, float] | None = None) -> int:
             k: round(float(v), 4) for k, v in sorted(doubleword.items())
         }
         raw["providers"]["doubleword"]["as_at"] = today
+    if venice:
+        raw["providers"]["venice"] = {
+            "kind": "split",
+            "as_at": today,
+            "tiers": {"standard": 1.0},  # Venice has no discounted batch/async tier
+            "models": {
+                k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
+                for k, v in sorted(venice.items())
+            },
+        }
     PRICES_PATH.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
     return len(models)
 

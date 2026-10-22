@@ -420,6 +420,42 @@ def test_native_openai_batch_uses_the_exact_sibling_not_the_multiplier():
     assert exact_tier_rates(price, "batch", 3.0) == PRICES[sibling_key].rates(3.0)
 
 
+def test_venice_payload_parsing_keeps_priced_models_only():
+    from model_observatory.cost import _parse_venice_payload
+
+    payload = {
+        "data": [
+            {"id": "z-ai-glm-5-3-flash", "model_spec": {"pricing": {
+                "input": {"usd": 0.15}, "output": {"usd": 0.5}}}},
+            {"id": "free", "model_spec": {"pricing": {
+                "input": {"usd": 0.0}, "output": {"usd": 0.0}}}},   # no price -> skipped
+            {"id": "no-pricing", "model_spec": {}},                  # no pricing -> skipped
+            {"id": "null-rate", "model_spec": {"pricing": {
+                "input": {"usd": None}, "output": {"usd": 1.0}}}},   # unparseable -> skipped
+        ]
+    }
+    assert _parse_venice_payload(payload) == {"z-ai-glm-5-3-flash": {"in": 0.15, "out": 0.5}}
+
+
+def test_venice_is_a_priced_provider_resolved_by_service():
+    from model_observatory.cost import (
+        PROVIDERS,
+        discount_for,
+        resolve_spec_model,
+        serving_provider,
+    )
+
+    assert "venice" in PROVIDERS
+    venice_models = [k.split(":", 1)[1] for k in PRICES if k.startswith("venice:")]
+    assert venice_models  # the data carries Venice prices
+    # A Venice-served model (openai-api gateway, service "venice") scopes to venice,
+    # with exact in/out rates and no discounted tier.
+    price, priced_as = resolve_spec_model("openai-api", "venice", venice_models[0])
+    assert priced_as == "venice" and price.provider == "venice"
+    assert not price.is_split_assumed
+    assert discount_for(serving_provider("openai-api", "venice"), "async") == 1.0
+
+
 def test_a_plain_model_id_never_resolves_to_its_batch_sibling():
     # Regression: Google's base slug carries a '-preview' suffix, so a bare
     # 'gemini-3-flash' needs a substring match. That match must land on the base

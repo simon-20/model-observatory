@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -17,9 +18,11 @@ from model_observatory.cost import (
     DEFAULT_USD_PER_GBP,
     PROVIDERS,
     TIERS,
+    VENICE_API_KEY_ENV,
     CostError,
     estimate,
     estimate_spec,
+    fetch_venice_prices,
     format_estimate,
     format_price_table,
     format_sensitivity,
@@ -165,7 +168,11 @@ def build_parser() -> argparse.ArgumentParser:
     cost.add_argument("--grid", action="store_true", help="also show a sensitivity grid")
     cost.add_argument("--list-models", action="store_true", help="print the price table and exit")
     cost.add_argument("--match", default=None, help="filter --list-models by substring")
-    cost.add_argument("--refresh", action="store_true", help="re-pull OpenRouter prices first")
+    cost.add_argument(
+        "--refresh",
+        action="store_true",
+        help="re-pull OpenRouter (and Venice, if its key is set) prices first",
+    )
 
     return parser
 
@@ -192,8 +199,12 @@ def main(argv: list[str] | None = None) -> int:
 
 def _cost(args: argparse.Namespace) -> int:
     if args.refresh:
-        count = refresh_prices()
-        print(f"refreshed {count} OpenRouter price(s)", file=sys.stderr)
+        venice = fetch_venice_prices() if os.environ.get(VENICE_API_KEY_ENV) else None
+        count = refresh_prices(venice=venice)
+        message = f"refreshed {count} OpenRouter price(s)"
+        if venice:
+            message += f" and {len(venice)} Venice price(s)"
+        print(message, file=sys.stderr)
     if args.list_models:
         print(format_price_table(provider=args.provider, contains=args.match))
         return 0
