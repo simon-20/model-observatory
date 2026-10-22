@@ -124,6 +124,36 @@ def test_multiple_models_run_in_one_pass_and_group_by_model(tmp_path, quiet):
     assert {p.name for p in written} == {"mock-a.jsonl.gz", "mock-b.jsonl.gz"}
 
 
+def test_a_model_that_fails_to_build_is_skipped_and_named_at_the_end(tmp_path, monkeypatch):
+    # A build failure (here: a missing key) must not end the run — the good model
+    # still runs, and the skipped model is recorded and named in the final tally so
+    # it cannot be missed once it has scrolled under Inspect's display.
+    monkeypatch.delenv("MO_TEST_DEFINITELY_UNSET_KEY", raising=False)
+    spec = write_spec(
+        tmp_path,
+        [
+            {"label": "mock", "provider": "mockllm", "model": "model"},
+            {
+                "label": "no-key",
+                "provider": "openai",
+                "model": "gpt-x",
+                "api_key_env": "MO_TEST_DEFINITELY_UNSET_KEY",
+            },
+        ],
+    )
+    logs = tmp_path / "logs"
+    messages: list[str] = []
+    summary = run_collection(spec, log_dir=logs, log=messages.append)
+
+    assert summary.samples == 6  # the good model still ran its cells
+    assert [r.label for r in summary.build_failures] == ["no-key"]
+    assert "MO_TEST_DEFINITELY_UNSET_KEY" in (summary.build_failures[0].error or "")
+    assert summary.errors >= 1  # a skipped model counts as an error
+    # the final "done:" line names the skipped model
+    done = next(m for m in messages if m.startswith("done:"))
+    assert "no-key" in done and "skipped" in done.lower()
+
+
 def test_the_meta_prompt_model_is_never_batched(tmp_path):
     from model_observatory.models import build_model
     from model_observatory.runner import _meta_model

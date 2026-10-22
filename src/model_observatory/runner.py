@@ -91,6 +91,11 @@ class RunSummary:
             1 for result in self.results if result.error
         )
 
+    @property
+    def build_failures(self) -> list[ModelResult]:
+        """Models that could not be built, so ran no tasks and produced no logs."""
+        return [result for result in self.results if result.error is not None]
+
 
 def default_run_label() -> str:
     """An ISO week label, which is the natural unit of a weekly series."""
@@ -224,7 +229,7 @@ def run_collection(
     ]
     for item in prepared:
         if item.error is not None:
-            write(f"{item.label}: FAILED: {item.error}")
+            write(f"{item.label}: build failed, skipping — {item.error}")
 
     logs: list[EvalLog] = []
 
@@ -246,7 +251,17 @@ def run_collection(
 
     results = _collect_results(prepared, logs, write)
     summary = RunSummary(run_label=run_label, log_dir=target, results=results)
-    write(f"done: {summary.samples} observation(s), {summary.errors} error(s)")
+
+    # Name any skipped models again at the very end: the per-model notice above is
+    # emitted before the run and scrolls under Inspect's live display, so a build
+    # failure is easy to miss once a long batch run is under way.
+    done = f"done: {summary.samples} observation(s), {summary.errors} error(s)"
+    if summary.build_failures:
+        for failure in summary.build_failures:
+            write(f"skipped (build failed): {failure.label} — {failure.error}")
+        labels = ", ".join(failure.label for failure in summary.build_failures)
+        done += f"; {len(summary.build_failures)} model(s) skipped (build failed): {labels}"
+    write(done)
     return summary
 
 
