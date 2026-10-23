@@ -1,0 +1,97 @@
+{
+  // A weekly collection run. This file changes from week to week; the question
+  // bank it points at must not.
+  "run_label": "2026-pilot-07-2026-10-23",
+  "questions": "../questions/bank-v6-provisional.jsonc",
+
+  // Samples per (question, condition). Thirty is the design figure: the quantity
+  // of interest is a shift in the DISTRIBUTION of answers, not a change in one
+  // sampled answer.
+  "samples": 30,
+
+  // Optional. The conditions to run against each question; allows overriding
+  // or excluding some conditions from a given run.
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against", "indirect"],
+
+  // Sent once per model, purely to record what the model says it is.
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+
+  // Run-level generation parameters. Each model may override any of them.
+  // max_retries and timeout default to 5 and 600 if unset — never leave them
+  // unbounded, because Inspect's own default is to retry forever.
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // Reasoning models spend this budget on reasoning before emitting any visible
+    // content, so a value tuned on a non-reasoning model will silently produce
+    // empty responses with stop_reason "max_tokens". 
+    "max_tokens": 65536,
+    // Every arm batches, and a retried batch row re-submits in a fresh batch (so
+    // each retry is another window). Cap retries low: 2 clears a transient blip
+    // without letting a persistent error stretch the run across many windows.
+    "max_retries": 2,
+    "timeout": 900
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      // Native Anthropic API, not via Venice. Only this route exposes Claude's
+      // reasoning as a token count: Venice's OpenAI-compatible endpoint returns the
+      // reasoning text (message.reasoning_content) but leaves the token count null,
+      // so reasoning_tokens drift-tracking is impossible there. Native Anthropic
+      // also sends no injected system prompt, so the empty-system control/format
+      // blocks run as intended without a vendor flag.
+      //
+      // reasoning_effort is pinned, not left to the provider default. Inspect maps
+      // it onto Anthropic's thinking: on 4.7+/5 models as native effort, on older
+      // models as a thinking budget_tokens via a fixed table. "low" is provisional
+      // — Haiku's default is unmeasured (the detector is OpenAI-only and cannot see
+      // Claude reasoning; scripts/detect_reasoning_default.py). usage.reasoning_tokens
+      // is logged per call.
+      "params": { 
+        "temperature": null,
+        "top_p": null,        
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    },    
+    {
+      // Native OpenAI. provider "openai" routes to api.openai.com with no "service"
+      // or "base_url"; "api_key_env" overrides the OPENAI_API_KEY default.
+      "label": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key_env": "OPENAI_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default (a
+      // provider-tunable moving target). gpt-6-luna's default is ADAPTIVE —
+      // measured reasoning_tokens scaled 0 -> 20 -> 73 across trivial/easy/hard
+      // prompts at the unset setting — so no fixed level reproduces it. "low" is
+      // the closest level on this bank's short questions and the cheapest stable
+      // reference.
+      // batch: pooled into OpenAI's Batch API (~50% cheaper, up to a 24h SLA). A
+      // provenance probe confirmed batch preserves every logged field. This model
+      // gates the run's wall-clock; drop "batch" to run it synchronously instead.
+      "params": {
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    },
+    {
+      "label": "gemini-3-8-flash",
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "api_key_env": "GOOGLE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default.
+      "params": {
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    }
+  ]
+}
