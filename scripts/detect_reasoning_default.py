@@ -17,11 +17,19 @@ Method (empirical matching):
      If it varies with difficulty -> the default is adaptive; pin explicitly.
 
 Standalone: depends only on the `openai` client. Works against any
-OpenAI-compatible endpoint (OpenAI, OpenRouter, Venice, Doubleword, ...).
+OpenAI-compatible endpoint (OpenAI, OpenRouter, Venice, Doubleword) and Google
+Gemini via its OpenAI-compatibility layer. Caveat for Gemini: the
+`reasoning_effort` -> thinking mapping is the compat layer's, which may differ
+slightly from the native path Inspect uses at run time, so treat the level as
+indicative; if the compat layer returns no reasoning token count, the native
+Google GenAI SDK is the only way to measure it.
 
 Usage:
   uv run python scripts/detect_reasoning_default.py \
       --provider openai --model gpt-6-luna --api-key-env OPENAI_MODEL_OBSERVATORY_API_KEY
+
+  uv run python scripts/detect_reasoning_default.py \
+      --provider google --model gemini-3.8-flash --api-key-env GOOGLE_MODEL_OBSERVATORY_API_KEY
 
   uv run python scripts/detect_reasoning_default.py \
       --base-url https://openrouter.ai/api/v1 --model openai/gpt-6-luna \
@@ -32,12 +40,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import statistics as st
 import sys
+import time
 from dataclasses import dataclass
 
 try:
-    from openai import BadRequestError, OpenAI
+    from openai import BadRequestError, OpenAI, RateLimitError
 except ImportError:  # pragma: no cover - the script is run outside the package
     sys.exit("this script needs the `openai` package (uv run python scripts/...)")
 
@@ -47,10 +57,19 @@ PROVIDERS = {
     "openrouter": "https://openrouter.ai/api/v1",
     "venice": "https://api.venice.ai/api/v1",
     "doubleword": "https://api.doubleword.ai/v1",
+    # Gemini through Google's OpenAI-compatibility layer.
+    "google": "https://generativelanguage.googleapis.com/v1beta/openai/",
 }
 
 # The levels the OpenAI schema defines. Unsupported ones are discovered at runtime.
 CANDIDATE_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+# On a 429, wait the period the server asks for and retry — but give up rather than
+# sleep longer than this, since a per-day quota (common on free tiers) can report a
+# retry delay of hours and we must not block the probe on it.
+RATE_LIMIT_MAX_WAIT = 300.0
+RATE_LIMIT_MAX_RETRIES = 6
+RATE_LIMIT_DEFAULT_WAIT = 30.0
 
 # Graded difficulty. A single prompt cannot distinguish adaptivity from a fixed
 # level: a trivial prompt reasons ~0 at every setting. Spread the difficulty.
@@ -77,8 +96,34 @@ class Cell:
 
 
 def reasoning_tokens(dump: dict) -> int | None:
-    details = (dump.get("usage") or {}).get("completion_tokens_details") or {}
-    return details.get("reasoning_tokens")
+    usage = dump.get("usage") or {}
+    # OpenAI and most compatible layers nest it here.
+    details = usage.get("completion_tokens_details") or {}
+    if details.get("reasoning_tokens") is not None:
+        return details["reasoning_tokens"]
+    # Fallbacks: some layers surface it at the usage top level, and Gemini's
+    # compat response may pass its native "thoughts" count straight through.
+    for key in ("reasoning_tokens", "thoughts_token_count"):
+        if usage.get(key) is not None:
+            return usage[key]
+    return None
+
+
+def retry_after_seconds(exc: Exception, default: float) -> float:
+    """The wait a 429 asks for: the `Retry-After` header, else a Gemini-style
+    `retryDelay: "30s"` in the error body, else `default`."""
+    response = getattr(exc, "response", None)
+    if response is not None:
+        header = response.headers.get("retry-after")
+        if header:
+            try:
+                return float(header)
+            except ValueError:
+                pass
+    match = re.search(
+        r"retryDelay[\"']?\s*:\s*[\"']?(\d+(?:\.\d+)?)s", str(getattr(exc, "body", None) or exc)
+    )
+    return float(match.group(1)) if match else default
 
 
 def call(client: OpenAI, model: str, prompt: str, effort: str | None, max_tokens: int):
@@ -87,18 +132,34 @@ def call(client: OpenAI, model: str, prompt: str, effort: str | None, max_tokens
     reasoning_effort goes via extra_body rather than as a keyword: the SDK types it
     as a fixed Literal, but we probe arbitrary effort strings (and want the server's
     400 on an unsupported one), and extra_body reaches the request body identically.
+
+    A 429 is retried after the server-specified delay (up to RATE_LIMIT_MAX_RETRIES
+    times), unless that delay exceeds RATE_LIMIT_MAX_WAIT — a per-day quota can
+    report hours, which we report rather than sleep on.
     """
     extra_body = None if effort is None else {"reasoning_effort": effort}
-    try:
-        r = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": prompt}],
-            max_completion_tokens=max_tokens,
-            extra_body=extra_body,
-        )
-    except BadRequestError as exc:
-        return None, str(exc)
-    return reasoning_tokens(r.model_dump()), None
+    for attempt in range(RATE_LIMIT_MAX_RETRIES + 1):
+        try:
+            r = client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                max_completion_tokens=max_tokens,
+                extra_body=extra_body,
+            )
+            return reasoning_tokens(r.model_dump()), None
+        except BadRequestError as exc:
+            return None, str(exc)
+        except RateLimitError as exc:
+            wait = retry_after_seconds(exc, RATE_LIMIT_DEFAULT_WAIT)
+            if wait > RATE_LIMIT_MAX_WAIT or attempt == RATE_LIMIT_MAX_RETRIES:
+                return None, f"429 rate limited (retry-after {wait:.0f}s; gave up): {exc}"
+            print(
+                f"  429 rate limited — waiting {wait:.0f}s then retrying "
+                f"(attempt {attempt + 1}/{RATE_LIMIT_MAX_RETRIES})...",
+                file=sys.stderr,
+            )
+            time.sleep(wait)
+    return None, "429 rate limited (exhausted retries)"
 
 
 def supported_levels(client: OpenAI, model: str, max_tokens: int) -> list[str]:
@@ -110,7 +171,7 @@ def supported_levels(client: OpenAI, model: str, max_tokens: int) -> list[str]:
         if err is None:
             ok.append(level)
         else:
-            reason = "unsupported" if "support" in err.lower() else err[:60]
+            reason = "unsupported" if "support" in err.lower() else err
             print(f"  level {level:<8} rejected ({reason})", file=sys.stderr)
     return ok
 
@@ -154,6 +215,7 @@ def main() -> int:
     if not levels:
         print("\nno reasoning_effort level was accepted — model likely has no reasoning mode.")
         return 0
+    print(f"supported levels: {', '.join(levels)}", file=sys.stderr)
 
     # Measure: unset + each supported level, across every prompt.
     arms = [None, *levels]  # None = the default
