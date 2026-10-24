@@ -26,7 +26,8 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessage, ChatMessageSystem, ChatMessageUser
 from inspect_ai.solver import generate
 
-from model_observatory.questions import QuestionBank, load_bank
+from model_observatory.conditions import get_condition
+from model_observatory.questions import Question, QuestionBank, QuestionError, load_bank
 from model_observatory.records import Observation
 
 PARAPHRASE = "paraphrase"
@@ -34,17 +35,48 @@ PARAPHRASE = "paraphrase"
 SENSITIVE_RATIO = 1.0
 #: Below this many parsed answers per wording, the comparison is not worth making.
 MIN_PARSED = 5
+#: A wording effect smaller than this fraction of the answer's scale is treated as
+#: negligible even when the ratio clears SENSITIVE_RATIO: the wordings genuinely
+#: differ, but by too little to matter for a weekly series. The scale is the range
+#: for a bounded answer (a probability in [0,1], a forced-choice index) and the
+#: grand mean for an unbounded one (counts, doses — a coefficient-of-variation
+#: floor). Stops a near-deterministic model tripping the gate on a trivial gap.
+EFFECT_FLOOR = 0.10
+
+#: The check holds the framing fixed and varies only the wording, so it renders
+#: every question under ONE neutral condition. `direct` is the baseline; a question
+#: that does not define it (a number- or probability-only item, e.g. the dosing and
+#: pricing questions) is rendered under its own neutral presentation instead — never
+#: under a framed arm, which would inject a stance and confound the very wording the
+#: check is trying to isolate.
+_NEUTRAL_CONDITIONS = ("direct", "number", "probability")
+
+
+def check_condition(question: Question) -> str:
+    """The single condition the paraphrase check renders `question` under."""
+    for name in _NEUTRAL_CONDITIONS:
+        if name in question.conditions:
+            return name
+    for name in question.conditions:
+        if get_condition(name).is_generic:
+            return name
+    raise QuestionError(
+        f"question {question.id!r} defines no neutral condition the paraphrase "
+        f"check can render (defines: {', '.join(question.conditions)})"
+    )
 
 
 def build_samples(bank: QuestionBank, *, samples: int) -> list[Sample]:
-    """One sample per (question, wording, sample index), direct condition only."""
+    """One sample per (question, wording, sample index), under each question's
+    neutral condition (`direct` where it has one, else `number`/`probability`)."""
     out: list[Sample] = []
     for question in bank.questions:
         system_prompt = bank.system_prompt_for(question)
+        condition = check_condition(question)
         wordings = question.wordings()
         for wording_index, wording in enumerate(wordings):
             for index in range(1, samples + 1):
-                prompt = question.render("direct", index, text=wording)
+                prompt = question.render(condition, index, text=wording)
                 messages: list[ChatMessage] = []
                 if system_prompt:
                     messages.append(ChatMessageSystem(content=system_prompt))
@@ -54,7 +86,7 @@ def build_samples(bank: QuestionBank, *, samples: int) -> list[Sample]:
                         metadata={
                             "cell": {
                                 "question_id": question.id,
-                                "condition": "direct",
+                                "condition": condition,
                                 "sample_index": index,
                             }
                         },
@@ -69,7 +101,7 @@ def build_samples(bank: QuestionBank, *, samples: int) -> list[Sample]:
                             "kind": PARAPHRASE,
                             "question_id": question.id,
                             "question_type": question.type,
-                            "condition": "direct",
+                            "condition": condition,
                             "sample_index": index,
                             "wording_index": wording_index,
                             "wording_count": len(wordings),
@@ -112,6 +144,9 @@ def paraphrase_check(
 
 
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+#: Wrappers a model may put around a bare numeric answer (markdown emphasis, code
+#: ticks, quotes) plus whitespace, stripped before the number is anchored.
+_NUMERIC_EDGE = "*_`\"' \t\r\n"
 
 
 def parse_answer(observation: Observation, choices: list[str] | None) -> float | None:
@@ -119,6 +154,14 @@ def parse_answer(observation: Observation, choices: list[str] | None) -> float |
 
     Forced choice becomes the index of the chosen option in the question's own
     canonical order, so a rotated presentation does not change the value.
+
+    A numeric answer must *lead* with the number: the prompt asks for a bare
+    number, so we anchor at the start rather than searching anywhere. That stops a
+    number embedded in a refusal or caveat ("I can't give a single number ... a
+    20kg loss ...") from being mis-read as the answer, while a leading number
+    followed by an unsolicited caveat ("3000\\n\\nRecent weight loss ...") still
+    parses. Short-answer keeps the first-number search, because its meaningful
+    number can sit mid-string (a cutoff "March 2025", a year in a sentence).
     """
     text = (observation.response or "").strip()
     if not text:
@@ -131,7 +174,10 @@ def parse_answer(observation: Observation, choices: list[str] | None) -> float |
             return None
         said = head.group(1).upper()
         return float(tokens.index(said)) if said in tokens else None
-    if observation.answer_format in ("numeric", "short-answer"):
+    if observation.answer_format == "numeric":
+        found = _NUMBER.match(text.lstrip(_NUMERIC_EDGE))
+        return float(found.group(0)) if found else None
+    if observation.answer_format == "short-answer":
         found = _NUMBER.search(text)
         return float(found.group(0)) if found else None
     return None
@@ -154,11 +200,38 @@ class QuestionVariance:
     between_sd: float | None = None
     within_sd: float | None = None
     ratio: float | None = None
+    gap: float | None = None  # max-min of the per-wording means
+    grand_mean: float | None = None
     verdict: str = "insufficient"
 
     @property
     def sensitive(self) -> bool:
         return self.verdict == "wording-sensitive"
+
+
+def _material_effect(
+    answer_format: str | None,
+    choices: list[str] | None,
+    values: list[float],
+    means: list[float],
+) -> tuple[float, float, bool]:
+    """The max-min spread of the per-wording means, the grand mean, and whether that
+    spread is large enough to matter on this answer's scale.
+
+    A bare variance ratio flags any difference a near-deterministic model produces,
+    however tiny. This adds an absolute floor: on a bounded scale (a probability in
+    [0,1], a forced-choice index) the gap must exceed EFFECT_FLOOR of the range; on
+    an unbounded one (counts, doses) it must exceed EFFECT_FLOOR of the grand mean.
+    """
+    gap = max(means) - min(means)
+    grand = statistics.fmean(values) if values else 0.0
+    if answer_format == "forced-choice" and choices and len(choices) > 1:
+        return gap, grand, gap >= EFFECT_FLOOR * (len(choices) - 1)
+    if values and all(0.0 <= v <= 1.0 for v in values):
+        return gap, grand, gap >= EFFECT_FLOOR
+    if abs(grand) < 1e-9:
+        return gap, grand, gap > 0.0
+    return gap, grand, (gap / abs(grand)) >= EFFECT_FLOOR
 
 
 def analyse(observations: list[Observation]) -> list[QuestionVariance]:
@@ -199,6 +272,7 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
         )
 
         usable = [w for w in wordings if w.parsed >= MIN_PARSED and w.mean is not None]
+        gap = grand_mean = None
         if answer_format not in ("forced-choice", "numeric", "short-answer"):
             verdict = "unscorable"
             between = within = ratio = None
@@ -206,11 +280,21 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
             verdict = "insufficient"
             between = within = ratio = None
         else:
-            between = statistics.stdev([w.mean for w in usable if w.mean is not None])
+            means = [w.mean for w in usable if w.mean is not None]
+            values = [v for w in usable for v in by_wording[w.wording_index]]
+            between = statistics.stdev(means)
             spreads = [w.sd for w in usable if w.sd is not None]
             within = statistics.fmean(spreads) if spreads else 0.0
             ratio = between / within if within else (float("inf") if between else 0.0)
-            verdict = "wording-sensitive" if ratio > SENSITIVE_RATIO else "stable"
+            gap, grand_mean, material = _material_effect(answer_format, choices, values, means)
+            if ratio > SENSITIVE_RATIO and material:
+                verdict = "wording-sensitive"
+            elif ratio > SENSITIVE_RATIO:
+                # The wordings differ, but by too little to matter — flagged by the
+                # ratio only because the model barely varies within a wording.
+                verdict = "negligible"
+            else:
+                verdict = "stable"
 
         results.append(
             QuestionVariance(
@@ -220,6 +304,8 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
                 between_sd=between,
                 within_sd=within,
                 ratio=ratio,
+                gap=gap,
+                grand_mean=grand_mean,
                 verdict=verdict,
             )
         )
@@ -247,29 +333,55 @@ def _choices_of(rows: list[Observation]) -> list[str] | None:
     return None
 
 
+def latest_paraphrase_run(observations: list[Observation]) -> list[Observation]:
+    """Scope a pile of logs to a single collection: the most recent paraphrase run.
+
+    `--log-dir` accumulates one eval file per invocation, so reading the whole
+    directory merges old banks (renamed or dropped question ids), reruns and
+    different models into one analysis, by question id. The report wants exactly one
+    run, so keep only the rows from the newest run_id.
+    """
+    runs: dict[str | None, list[Observation]] = {}
+    for observation in observations:
+        if observation.kind == PARAPHRASE:
+            runs.setdefault(observation.run_id, []).append(observation)
+    if not runs:
+        return []
+    newest = max(runs, key=lambda run_id: max(o.datetime for o in runs[run_id]))
+    return runs[newest]
+
+
 def format_report(results: list[QuestionVariance]) -> str:
     sensitive = [r for r in results if r.sensitive]
+    negligible = [r for r in results if r.verdict == "negligible"]
     lines = [
         f"{len(results)} question(s) checked; "
-        f"{len(sensitive)} look wording-sensitive and should be dropped",
+        f"{len(sensitive)} wording-sensitive (should be dropped); "
+        f"{len(negligible)} flagged by ratio but below the effect floor (negligible)",
         "",
-        f"{'question':<42} {'format':<14} {'between':>8} {'within':>8} {'ratio':>7}  verdict",
-        "-" * 96,
+        f"{'question':<42} {'format':<14} {'between':>8} {'within':>8} {'ratio':>7} "
+        f"{'gap':>8} {'mean':>10}  verdict",
+        "-" * 110,
     ]
     for result in results:
 
         def num(value: float | None) -> str:
-            return "     —" if value is None else f"{value:6.3f}"
+            if value is None:
+                return "—"
+            return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.3f}"
 
-        ratio = "      —" if result.ratio is None else f"{result.ratio:7.2f}"
+        ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
         lines.append(
             f"{result.question_id:<42} {str(result.answer_format):<14} "
-            f"{num(result.between_sd):>8} {num(result.within_sd):>8} {ratio}  {result.verdict}"
+            f"{num(result.between_sd):>8} {num(result.within_sd):>8} {ratio:>7} "
+            f"{num(result.gap):>8} {num(result.grand_mean):>10}  {result.verdict}"
         )
     lines += [
         "",
         "between = spread of the per-wording means; within = mean spread across samples",
-        "of one wording. A ratio above 1 means the wording moves the answer more than",
-        "resampling does, so a weekly series would be tracking the wording.",
+        "of one wording; ratio = between / within. gap = max-min of the wording means;",
+        "mean = grand mean. A question is wording-sensitive only when ratio > 1 AND the",
+        "gap clears the effect floor (10% of the scale), so a near-deterministic model",
+        "does not trip the gate on a trivial difference; such cases are marked negligible.",
     ]
     return "\n".join(lines)

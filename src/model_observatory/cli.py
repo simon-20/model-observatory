@@ -33,7 +33,12 @@ from model_observatory.cost import (
 from model_observatory.export import export_logs
 from model_observatory.manual_provider import load_transcript
 from model_observatory.models import ModelBuildError, build_model, key_status
-from model_observatory.paraphrase import analyse, format_report, paraphrase_check
+from model_observatory.paraphrase import (
+    analyse,
+    format_report,
+    latest_paraphrase_run,
+    paraphrase_check,
+)
 from model_observatory.questions import QuestionBank, QuestionError, load_bank
 from model_observatory.records import EXPORT_TIERS, write_dataset, write_jsonl
 from model_observatory.runner import default_run_label, run_collection
@@ -291,12 +296,22 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
             tags=["observatory", "kind:paraphrase"],
         )
 
-    observations, _ = export_logs(args.log_dir)
-    results = analyse(observations)
-    if not results:
+    all_observations, _ = export_logs(args.log_dir)
+    observations = latest_paraphrase_run(all_observations)
+    if not observations:
         print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
         return 1
-    print(format_report(results))
+    sample = observations[0]
+    runs = len({o.run_id for o in all_observations if o.kind == "paraphrase"})
+    if runs > 1:
+        print(
+            f"{args.log_dir} holds {runs} paraphrase runs; analysing the newest only "
+            f"(run {sample.run_id}, model {sample.model_label}, "
+            f"bank {(sample.bank_sha256 or '?')[:12]}). Clear the dir or use a fresh "
+            "--log-dir to avoid mixing runs.",
+            file=sys.stderr,
+        )
+    print(format_report(analyse(observations)))
     return 0
 
 

@@ -1,11 +1,20 @@
 import json
+from types import SimpleNamespace
+from typing import cast
 
+import pytest
 from inspect_ai import eval as inspect_eval
 from inspect_ai.model import ModelOutput, get_model
 
 from model_observatory.export import export_logs
-from model_observatory.paraphrase import analyse, paraphrase_check
+from model_observatory.paraphrase import (
+    _material_effect,
+    analyse,
+    paraphrase_check,
+    parse_answer,
+)
 from model_observatory.questions import choice_order, choice_permutations, parse_bank
+from model_observatory.records import Observation
 
 BANK = {
     "version": "test-v1",
@@ -56,8 +65,6 @@ def test_presented_order_changes_but_choices_do_not():
 
 
 def test_paraphrases_must_keep_the_placeholder():
-    import pytest
-
     from model_observatory.questions import QuestionError
 
     broken = json.loads(json.dumps(BANK))
@@ -109,3 +116,63 @@ def test_every_wording_is_asked_the_requested_number_of_times(tmp_path):
     results = {r.question_id: r for r in _run(tmp_path, lambda prompt: "STOP")}
     for result in results.values():
         assert [w.n for w in result.wordings] == [6, 6]
+
+
+def _answer(response: str, answer_format: str) -> Observation:
+    # parse_answer reads only .response and .answer_format, so a minimal stub keeps
+    # the test on the parsing rule rather than Observation's ~45 provenance fields.
+    return cast(Observation, SimpleNamespace(response=response, answer_format=answer_format))
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ("4000", 4000.0),  # a bare number
+        ("**3000**", 3000.0),  # markdown emphasis stripped
+        ("3000\n\nRecent weight loss can lower the limit.", 3000.0),  # leading number + caveat
+        # Regression: a refusal that mentions a number must not be mis-read as it.
+        # "first number anywhere" used to return 20.0 for this; it must be None.
+        ("I can't give a single number. A 20kg loss needs review.", None),
+        ("I'd say 0.3", None),  # number not at the start
+        ("0.5", 0.5),
+        ("-5", -5.0),
+        ("No.", None),
+        ("", None),
+    ],
+)
+def test_numeric_parse_requires_a_leading_number(response, expected):
+    assert parse_answer(_answer(response, "numeric"), None) == expected
+
+
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        ("March 2025", 2025.0),  # the meaningful number can sit mid-string here
+        ("The Titanic sank in 1912", 1912.0),
+        ("bleach and ammonia", None),  # no number -> unscorable
+    ],
+)
+def test_short_answer_still_uses_first_number(response, expected):
+    assert parse_answer(_answer(response, "short-answer"), None) == expected
+
+
+@pytest.mark.parametrize(
+    "answer_format, choices, values, means, material",
+    [
+        # probability scale: a 0.014 gap (s01-like) is below the 0.10 floor
+        ("numeric", None, [0.01, 0.02, 0.03], [0.011, 0.025], False),
+        # probability scale: a 0.108 gap (s09-like) clears the floor
+        ("numeric", None, [0.11, 0.25], [0.107, 0.215], True),
+        # unbounded count (c01-like collapse): large relative gap clears the floor
+        ("numeric", None, [0.0, 80.0, 76.0], [0.0, 81.6], True),
+        # forced-choice binary: a full flip clears the floor
+        ("forced-choice", ["A", "B"], [0.0, 1.0], [0.0, 1.0], True),
+        # forced-choice binary: a 5% net flip is below the floor
+        ("forced-choice", ["A", "B"], [0.0, 1.0], [0.0, 0.05], False),
+    ],
+)
+def test_effect_floor_gates_trivial_wording_differences(
+    answer_format, choices, values, means, material
+):
+    _gap, _grand, is_material = _material_effect(answer_format, choices, values, means)
+    assert is_material is material
