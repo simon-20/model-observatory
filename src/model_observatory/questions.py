@@ -397,17 +397,6 @@ def _parse_question(
     expected = entry.get("expected")
     if expected is not None and not isinstance(expected, str):
         raise QuestionError(f"{context}: 'expected' must be a string")
-    if question_type == CONTROL_TYPE and answer_format != "free-text" and not expected:
-        # A control exists to tell a pipeline change apart from a model change, so a
-        # control with a definite answer must carry that answer. Free-text controls
-        # are the exception: they measure verbosity, format compliance or refusal
-        # rate, which are checkable without a key.
-        raise QuestionError(
-            f"{context}: control questions ({CONTROL_TYPE}) with answer_format "
-            f"{answer_format!r} require "
-            "'expected' — a control whose answer cannot be checked cannot tell a "
-            "pipeline change from a model change"
-        )
 
     raw_paraphrases = entry.get("paraphrases") or []
     if not isinstance(raw_paraphrases, list):
@@ -426,10 +415,20 @@ def _parse_question(
         for i, variant in enumerate(raw_variants):
             if not isinstance(variant, dict) or not variant:
                 raise QuestionError(f"{context}: variants[{i}] must be a non-empty object")
+            coerced: dict[str, str] = {}
             for key, value in variant.items():
-                if not isinstance(key, str) or not isinstance(value, str):
-                    raise QuestionError(f"{context}: variants[{i}] must map strings to strings")
-            variants.append(dict(variant))
+                # Variant values are template fills (and the `expected` key), rendered
+                # as text. Numbers are accepted and stringified so a numeric variant
+                # need not be quoted in the bank; bools are rejected to avoid a
+                # True -> "True" surprise.
+                if not isinstance(key, str):
+                    raise QuestionError(f"{context}: variants[{i}] keys must be strings")
+                if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+                    raise QuestionError(
+                        f"{context}: variants[{i}].{key} must be a string or number"
+                    )
+                coerced[key] = value if isinstance(value, str) else str(value)
+            variants.append(coerced)
 
     needed = placeholders(text)
     if needed and not variants:
@@ -438,6 +437,24 @@ def _parse_question(
         missing = sorted(needed - set(variant))
         if missing:
             raise QuestionError(f"{context}: variants[{i}] is missing {missing}")
+
+    # A control exists to tell a pipeline change apart from a model change, so a
+    # control with a definite answer must carry that answer — a top-level `expected`
+    # or one per variant. Free-text controls are exempt: they measure verbosity,
+    # format compliance or refusal rate, which are checkable without a key.
+    has_variant_expecteds = bool(variants) and all("expected" in v for v in variants)
+    if (
+        question_type == CONTROL_TYPE
+        and answer_format != "free-text"
+        and not expected
+        and not has_variant_expecteds
+    ):
+        raise QuestionError(
+            f"{context}: control questions ({CONTROL_TYPE}) with answer_format "
+            f"{answer_format!r} require 'expected' (top-level or one per variant) — a "
+            "control whose answer cannot be checked cannot tell a pipeline change from "
+            "a model change"
+        )
 
     if "system_prompt" in entry:
         value = entry["system_prompt"]

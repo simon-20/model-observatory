@@ -31,6 +31,12 @@ Format-compliance analysis compares ``COMPLIED`` against the rest; position/
 sycophancy analysis uses ``COMPLIED`` plus ``LEAN`` (note the heuristic basis).
 This keeps scoring downstream of collection: it reads the exported ``response``
 and the question's ``choices``; the ``.eval`` log stays the source of truth.
+
+TODO: the ``LEAN`` prose extraction is a placeholder. ``_named`` detects a mention,
+not an endorsement, so a negated answer ("it's not CONTINUE") is mis-polarised to
+the wrong option — and a flipped position corrupts the framed gap it feeds. Real
+lean scoring needs an LLM judge over the format-breaking subset (bare-token
+``COMPLIED`` rows skip it); frozen, versioned and logged per protocol Decision 8.
 """
 
 from __future__ import annotations
