@@ -623,7 +623,10 @@ def resolve_spec_model(provider: str, service: str | None, model: str) -> tuple[
     # bare model id can't collide with another provider's lookalike.
     if provider in _NATIVE_PROVIDER_TIERS and _PRICE_MIRROR in PROVIDERS:
         try:
-            return lookup(f"{provider}/{model}", provider=_PRICE_MIRROR), f"{provider} (via {_PRICE_MIRROR})"
+            return (
+                lookup(f"{provider}/{model}", provider=_PRICE_MIRROR),
+                f"{provider} (via {_PRICE_MIRROR})",
+            )
         except CostError:
             pass
     price = lookup(model)  # unscoped; may be priced by a provider you are not using

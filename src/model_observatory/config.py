@@ -439,7 +439,9 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
         if not isinstance(value, expected):
             raise ConfigError(f"{context}: params.{key} has the wrong type")
         if key == "batch" and isinstance(value, int) and not isinstance(value, bool) and value < 1:
-            raise ConfigError(f"{context}: params.batch must be true or a positive integer batch size")
+            raise ConfigError(
+                f"{context}: params.batch must be true or a positive integer batch size"
+            )
         if key == "stop_seqs":
             assert isinstance(value, list)
             for i, item in enumerate(value):

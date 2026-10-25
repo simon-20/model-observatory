@@ -45,9 +45,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from inspect_ai import Task
+from inspect_ai import Task, task_with
 from inspect_ai import eval as inspect_eval
-from inspect_ai import task_with
 from inspect_ai.log import EvalLog
 from inspect_ai.model import Model
 
