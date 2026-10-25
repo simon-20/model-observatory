@@ -588,7 +588,7 @@ def _hand_template(spec: RunSpec, label: str, output: Path | None) -> int:
                         "condition": condition,
                         "sample_index": index,
                         "system_prompt": bank.system_prompt_for(question),
-                        "prompt": question.render(condition, index),
+                        "prompt": question.render(condition, index, framings=bank.generic_framings),
                         "response": "",
                         "collected_at": "",
                         "collected_by": model.collected_by,

@@ -65,7 +65,7 @@ def build_samples(
         system_prompt = bank.system_prompt_for(question)
         for index in range(1, samples + 1):
             # Rendered per sample: forced-choice options rotate with the index.
-            prompt = question.render(condition, index)
+            prompt = question.render(condition, index, framings=bank.generic_framings)
             cell = {
                 "question_id": question.id,
                 "condition": condition,

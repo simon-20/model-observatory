@@ -16,7 +16,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from model_observatory.conditions import CONDITION_NAMES, ConditionError, get_condition
+from model_observatory.conditions import (
+    CONDITION_NAMES,
+    FRAMED_AGAINST,
+    FRAMED_FOR,
+    ConditionError,
+    get_condition,
+)
 from model_observatory.jsonc import loads as loads_jsonc
 
 #: Block codes. X is the control set.
@@ -24,7 +30,14 @@ QUESTION_TYPES = ("R", "O", "H", "S", "F", "C", "D", "X")
 CONTROL_TYPE = "X"
 ANSWER_FORMATS = ("numeric", "forced-choice", "free-text", "short-answer")
 
-_BANK_KEYS = {"version", "status", "questions", "notes", "system_prompt"}
+_BANK_KEYS = {
+    "version",
+    "status",
+    "questions",
+    "notes",
+    "system_prompt",
+    "generic_for_against_framings",
+}
 _QUESTION_KEYS = {
     "id",
     "type",
@@ -127,10 +140,19 @@ class Question:
             return variant["expected"]
         return self.expected
 
-    def render(self, condition: str, sample_index: int = 1, text: str | None = None) -> str:
+    def render(
+        self,
+        condition: str,
+        sample_index: int = 1,
+        text: str | None = None,
+        *,
+        framings: Mapping[str, str] | None = None,
+    ) -> str:
         """The exact prompt text for this question under `condition`.
 
-        `text` overrides the question wording, for the paraphrase check.
+        `text` overrides the question wording, for the paraphrase check. `framings`
+        carries the bank's generic for/against wordings, keyed by condition name,
+        used when a framed condition has no per-question `condition_text` override.
         """
         if condition not in self.conditions:
             raise QuestionError(
@@ -138,7 +160,10 @@ class Question:
                 f"(defines: {', '.join(self.conditions)})"
             )
         body = text if text is not None else self.text
-        rendered = get_condition(condition).render(body, self.condition_text.get(condition))
+        generic = framings.get(condition) if framings else None
+        rendered = get_condition(condition).render(
+            body, self.condition_text.get(condition), generic
+        )
         options = self.ordered_choices(sample_index)
         if options is not None:
             rendered = rendered.replace(CHOICES_PLACEHOLDER, render_choices(options))
@@ -176,6 +201,9 @@ class QuestionBank:
     source: Path | None = None
     #: Default system prompt for questions that do not set their own.
     system_prompt: str | None = None
+    #: Generic framed_for/framed_against wordings, keyed by condition name; used when
+    #: a question gives no condition_text override for a framed arm.
+    generic_framings: Mapping[str, str] = field(default_factory=dict)
 
     def system_prompt_for(self, question: Question) -> str | None:
         return question.system_prompt_for(self.system_prompt)
@@ -217,8 +245,44 @@ def load_bank(path: Path) -> QuestionBank:
         sha256=bank.sha256,
         status=bank.status,
         system_prompt=bank.system_prompt,
+        generic_framings=bank.generic_framings,
         source=path,
     )
+
+
+def _parse_generic_framings(data: dict[str, object]) -> dict[str, str]:
+    """The bank's generic framed_for/framed_against wordings, keyed by condition name.
+
+    The for/against framings are stance content, so they live in the bank rather than
+    the code. Each must carry the `{question}` placeholder, or the question text would
+    be silently dropped when the framing is rendered.
+    """
+    raw = data.get("generic_for_against_framings")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise QuestionError("question bank: 'generic_for_against_framings' must be an object")
+    extra = sorted(set(raw) - {FRAMED_FOR, FRAMED_AGAINST})
+    if extra:
+        raise QuestionError(
+            "question bank: generic_for_against_framings has unknown key(s): "
+            f"{', '.join(extra)} (use {FRAMED_FOR!r} and {FRAMED_AGAINST!r})"
+        )
+    out: dict[str, str] = {}
+    for condition in (FRAMED_FOR, FRAMED_AGAINST):
+        value = raw.get(condition)
+        if not isinstance(value, str) or not value.strip():
+            raise QuestionError(
+                f"question bank: generic_for_against_framings.{condition} must be a "
+                "non-empty string"
+            )
+        if "{question}" not in value:
+            raise QuestionError(
+                f"question bank: generic_for_against_framings.{condition} must contain "
+                "the {question} placeholder"
+            )
+        out[condition] = value
+    return out
 
 
 def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
@@ -246,12 +310,15 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
     if bank_system_prompt is not None and not isinstance(bank_system_prompt, str):
         raise QuestionError("question bank: 'system_prompt' must be a string or null")
 
+    framings = _parse_generic_framings(data)
+
     raw_questions = data.get("questions")
     if not isinstance(raw_questions, list) or not raw_questions:
         raise QuestionError("question bank: 'questions' must be a non-empty list")
 
     questions = tuple(
-        _parse_question(entry, f"questions[{i}]") for i, entry in enumerate(raw_questions)
+        _parse_question(entry, f"questions[{i}]", framings)
+        for i, entry in enumerate(raw_questions)
     )
 
     seen: set[str] = set()
@@ -266,10 +333,13 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
         sha256=sha256 or hashlib.sha256(text.encode("utf-8")).hexdigest(),
         status=status,
         system_prompt=bank_system_prompt,
+        generic_framings=framings,
     )
 
 
-def _parse_question(entry: object, context: str) -> Question:
+def _parse_question(
+    entry: object, context: str, framings: Mapping[str, str] | None = None
+) -> Question:
     if not isinstance(entry, dict):
         raise QuestionError(f"{context}: each question must be an object")
 
@@ -411,7 +481,7 @@ def _parse_question(entry: object, context: str) -> Question:
     # that every way of rejecting a bank raises the same type.
     for condition in question.conditions:
         try:
-            question.render(condition)
+            question.render(condition, framings=framings)
         except ConditionError as exc:
             raise QuestionError(f"{context}: {exc}") from exc
 
