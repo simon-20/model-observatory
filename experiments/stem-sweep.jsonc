@@ -1,0 +1,61 @@
+{
+  // Stem-sensitivity probe run. NOT a weekly study collection — it exercises the
+  // stem-sweep probe bank (three contested S propositions x 4 closing stems x 2
+  // choice-verb sets). Two format-compliant models only.
+  "run_label": "stem-sweep-2026-10-26",
+  "questions": "../questions/bank-stem-sweep.jsonc",
+
+  // 30 so the 2 forced-choice option orderings get 15 samples each (balanced).
+  "samples": 30,
+
+  // The probe bank is direct-only; no framing — we want the neutral position.
+  "conditions": ["direct"],
+
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // One-word stance answers at low reasoning need little budget; this is only a
+    // ceiling, so a generous value just avoids truncating a reasoner mid-thought.
+    "max_tokens": 16000,
+    "max_retries": 5,
+    "timeout": 600
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      // GPT-6 Luna, SYNCHRONOUS (batch off) for a fast turnaround. Complied 30/30 on
+      // forced-choice in pilot 03, so its position signal is clean — the reference arm.
+      "label": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key_env": "OPENAI_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": false,
+        "max_retries": 3
+      }
+    },
+    {
+      // Claude Haiku 5.5, BATCHED (~50% cheaper, up to 24h). Caveat: Haiku declined the
+      // one-word format on contested stance items in pilot 03 (0/90 bare), so expect a
+      // high DECLINED rate and a thin position signal here. Its useful readout is the
+      // format-compliance axis — does the stem or choice wording change WHETHER it
+      // complies — plus the (heuristic, negation-blind) prose lean.
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true,
+        "max_retries": 3
+      }
+    }
+  ]
+}
