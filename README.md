@@ -139,11 +139,9 @@ uv run ruff check .
 uv run ty check
 ```
 
-## A note on reasoning models
+## Licence
 
-`max_tokens` is spent on reasoning *before* any visible content. The first live run of
-`examples/smoke-test.jsonc` used `max_tokens: 64` against GLM-5.3-Flash: all 64 went to
-reasoning, and the response came back empty with `finish_reason: "length"`. The record
-was faithful — `stop_reason: "max_tokens"`, `reasoning_tokens: 64`, and the reasoning
-text preserved in the raw response — but an analysis reading only the `response` field
-would have scored a non-answer. Check `max_tokens` per model before freezing a spec.
+The code is covered by the MIT licence.
+
+The question bank and data is covered by the CC-BY 4 licence.
+
