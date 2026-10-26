@@ -1,4 +1,4 @@
-# Model Observatory Question/Answer Collection Runner
+# Model Observatory - Collection Runner
 
 A collection harness for a longitudinal study of deployed language models: ask a
 frozen set of questions, of several models, every week, and keep everything.
