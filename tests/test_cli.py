@@ -121,3 +121,43 @@ def test_hand_template_rejects_an_api_model(tmp_path, capsys):
     spec = write_project(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
     assert cli.main(["hand-template", str(spec), "--model", "mock"]) == 2
     assert "not a hand-collected model" in capsys.readouterr().err
+
+
+def test_run_exits_nonzero_when_observations_are_missing(tmp_path, capsys, monkeypatch):
+    import model_observatory.runner as runner_module
+
+    spec = write_project(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    real_eval = runner_module._eval_tasks
+
+    def partial_log(tasks, target):
+        result = real_eval(tasks, target)
+        result[0].samples = (result[0].samples or [])[:-1]
+        return result
+
+    monkeypatch.setattr(runner_module, "_eval_tasks", partial_log)
+    assert cli.main(["run", str(spec), "--log-dir", str(logs)]) == 1
+    err = capsys.readouterr().err
+    assert "INCOMPLETE" in err
+    assert "missing 1 expected observation" in err
+
+
+def test_export_exits_nonzero_for_a_failed_log(tmp_path, capsys, monkeypatch):
+    import model_observatory.export as export_module
+
+    spec = write_project(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    assert cli.main(["run", str(spec), "--log-dir", str(logs)]) == 0
+    real_read = export_module.read_eval_log
+
+    def failed_log(name, **kwargs):
+        log = real_read(name, **kwargs)
+        log.status = "error"
+        return log
+
+    monkeypatch.setattr(export_module, "read_eval_log", failed_log)
+    output = tmp_path / "export.jsonl"
+    assert cli.main(["export", str(logs), "-o", str(output), "--tier", "analysis"]) == 1
+    err = capsys.readouterr().err
+    assert "log(s) did not complete successfully" in err
+    assert "export is incomplete" in err

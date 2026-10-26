@@ -472,13 +472,15 @@ def _check_manual(model, spec: RunSpec, bank: QuestionBank, samples: int) -> int
 def _run(spec: RunSpec, log_dir: Path | None, only: list[str] | None) -> int:
     summary = run_collection(spec, log_dir=log_dir, only=only)
     print(
-        f"run {summary.run_label}: {summary.samples} observation(s), "
-        f"{summary.errors} error(s), logs in {summary.log_dir}"
+        f"run {summary.run_label}: {summary.samples}/{summary.expected_samples} "
+        f"observation(s), {summary.errors} error(s), logs in {summary.log_dir}"
     )
     for result in summary.results:
         if result.error:
             print(f"  {result.label}: FAILED — {result.error}")
-    return 0 if summary.errors == 0 else 1
+    for problem in summary.problems:
+        print(f"  {problem}", file=sys.stderr)
+    return 0 if summary.complete else 1
 
 
 def _export(
@@ -520,6 +522,29 @@ def _export(
         )
     if summary.errors:
         print(f"note: {summary.errors} observation(s) recorded an error", file=sys.stderr)
+    if summary.failed_logs:
+        print(
+            f"ERROR: {summary.failed_logs} log(s) did not complete successfully",
+            file=sys.stderr,
+        )
+    if summary.missing_observations:
+        print(
+            f"ERROR: {summary.missing_observations} observation(s) are missing from "
+            "their logs' datasets",
+            file=sys.stderr,
+        )
+    if summary.unexpected_observations:
+        print(
+            f"ERROR: {summary.unexpected_observations} observation(s) are not in "
+            "their logs' datasets",
+            file=sys.stderr,
+        )
+    if summary.duplicate_observations:
+        print(
+            f"ERROR: {summary.duplicate_observations} duplicate observation(s) found "
+            "within the same run and model",
+            file=sys.stderr,
+        )
     if summary.empty_responses or summary.truncated:
         health: dict[str, list[int]] = {}
         for obs in observations:
@@ -543,10 +568,16 @@ def _export(
             if empty or truncated:
                 pct = 100 * empty / total if total else 0
                 print(
-                    f"  {label:<26} {empty}/{total} ({pct:.0f}%) empty, "
-                    f"{truncated} hit max_tokens",
+                    f"  {label:<26} {empty}/{total} ({pct:.0f}%) empty, {truncated} hit max_tokens",
                     file=sys.stderr,
                 )
+    if not summary.complete:
+        print(
+            f"ERROR: export is incomplete ({summary.acceptance_errors} acceptance "
+            "error(s)); do not treat it as a complete run",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

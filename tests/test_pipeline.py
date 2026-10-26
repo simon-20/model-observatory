@@ -128,6 +128,129 @@ def test_multiple_models_run_in_one_pass_and_group_by_model(tmp_path, quiet):
     assert {p.name for p in written} == {"mock-a.jsonl.gz", "mock-b.jsonl.gz"}
 
 
+def test_the_meta_prompt_is_part_of_the_expected_observations(tmp_path, quiet):
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    data = json.loads((tmp_path / "spec.jsonc").read_text(encoding="utf-8"))
+    data["meta_prompt"] = "State your model name and training cut-off."
+    (tmp_path / "spec.jsonc").write_text(json.dumps(data), encoding="utf-8")
+    spec = load_spec(tmp_path / "spec.jsonc")
+
+    summary = run_collection(spec, log_dir=tmp_path / "logs", log=quiet)
+
+    # Six experiment observations plus the model's one meta response.
+    assert summary.samples == summary.expected_samples == 7
+    assert summary.complete
+
+
+def test_a_failed_log_is_not_an_accepted_run(tmp_path, quiet, monkeypatch):
+    import model_observatory.runner as runner_module
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    real_eval = runner_module._eval_tasks
+
+    def failed_log(tasks, target):
+        result = real_eval(tasks, target)
+        result[0].status = "error"
+        return result
+
+    monkeypatch.setattr(runner_module, "_eval_tasks", failed_log)
+    summary = run_collection(spec, log_dir=logs, log=quiet)
+
+    # Every sample was returned; the task itself still failed and must not pass.
+    assert summary.samples == summary.expected_samples == 6
+    assert not summary.complete
+    assert "status 'error'" in summary.problems[0]
+
+
+def test_a_log_level_error_is_not_an_accepted_run(tmp_path, quiet, monkeypatch):
+    from inspect_ai.log import EvalError
+
+    import model_observatory.runner as runner_module
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    real_eval = runner_module._eval_tasks
+
+    def errored_log(tasks, target):
+        result = real_eval(tasks, target)
+        result[0].error = EvalError(message="batch failed", traceback="", traceback_ansi="")
+        return result
+
+    monkeypatch.setattr(runner_module, "_eval_tasks", errored_log)
+    summary = run_collection(spec, log_dir=logs, log=quiet)
+
+    assert summary.samples == summary.expected_samples == 6
+    assert not summary.complete
+    assert "batch failed" in summary.problems[0]
+
+
+def test_a_partial_log_reports_the_missing_observation(tmp_path, quiet, monkeypatch):
+    import model_observatory.runner as runner_module
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    real_eval = runner_module._eval_tasks
+
+    def partial_log(tasks, target):
+        result = real_eval(tasks, target)
+        result[0].samples = (result[0].samples or [])[:-1]
+        return result
+
+    monkeypatch.setattr(runner_module, "_eval_tasks", partial_log)
+    summary = run_collection(spec, log_dir=logs, log=quiet)
+
+    result = summary.results[0]
+    assert summary.samples == 5
+    assert summary.expected_samples == 6
+    assert len(result.missing_ids) == 1
+    assert not summary.complete
+    assert "missing 1 expected observation" in summary.problems[0]
+
+
+def test_duplicate_observation_ids_are_not_an_accepted_run(tmp_path, quiet, monkeypatch):
+    import model_observatory.runner as runner_module
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    real_eval = runner_module._eval_tasks
+
+    def duplicated_log(tasks, target):
+        result = real_eval(tasks, target)
+        return [result[0], result[0]]
+
+    monkeypatch.setattr(runner_module, "_eval_tasks", duplicated_log)
+    summary = run_collection(spec, log_dir=logs, log=quiet)
+
+    assert summary.samples == 12
+    assert summary.expected_samples == 6
+    assert len(summary.results[0].duplicate_ids) == 6
+    assert not summary.complete
+    assert "duplicate observation" in summary.problems[0]
+
+
+def test_export_flags_a_failed_log_and_missing_sample(tmp_path, quiet, monkeypatch):
+    import model_observatory.export as export_module
+
+    spec = write_spec(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
+    logs = tmp_path / "logs"
+    run_collection(spec, log_dir=logs, log=quiet)
+    real_read = export_module.read_eval_log
+
+    def broken_log(name, **kwargs):
+        log = real_read(name, **kwargs)
+        log.status = "error"
+        log.samples = (log.samples or [])[:-1]
+        return log
+
+    monkeypatch.setattr(export_module, "read_eval_log", broken_log)
+    _, summary = export_logs(logs)
+
+    assert summary.failed_logs == 1
+    assert summary.missing_observations == 1
+    assert not summary.complete
+
+
 def test_a_model_that_fails_to_build_is_skipped_and_named_at_the_end(tmp_path, monkeypatch):
     # A build failure (here: a missing key) must not end the run — the good model
     # still runs, and the skipped model is recorded and named in the final tally so

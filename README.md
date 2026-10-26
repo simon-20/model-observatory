@@ -113,12 +113,18 @@ gets nothing unless the operator writes it down, which is precisely the
 undisclosed-change signal the study exists to detect.
 
 A blank `response` means *not collected yet*, not an empty answer. Uncollected cells
-are recorded as errors and the run continues.
+are recorded as errors and the run continues, but the run exits nonzero and reports
+that it is incomplete.
 
 ## Output
 
 Inspect's `.eval` log is the source of truth and is never edited. `export` projects it
 into one JSON object per observation. Field reference: `src/model_observatory/records.py`.
+
+Both `run` and `export` validate that a collection is complete. A non-successful
+log, a log-level error, or a missing, unexpected, or duplicated observation makes
+the command exit nonzero. Partial records are still preserved for diagnosis, but
+must not be treated as a complete run.
 
 Runs always set `log_model_api=True`. Without it Inspect keeps the raw provider
 request and response for only the first five successful calls per model and silently

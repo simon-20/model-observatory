@@ -14,6 +14,7 @@ model unless the run set `log_model_api=True`. If a log was collected without it
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,20 +34,68 @@ class ExportSummary:
     missing_raw_payloads: int
     empty_responses: int  # no error, but the model returned nothing
     truncated: int  # stop_reason == max_tokens: the budget ran out mid-generation
+    failed_logs: int
+    missing_observations: int
+    unexpected_observations: int
+    duplicate_observations: int
+
+    @property
+    def acceptance_errors(self) -> int:
+        return (
+            self.errors
+            + self.failed_logs
+            + self.missing_observations
+            + self.unexpected_observations
+            + self.duplicate_observations
+        )
+
+    @property
+    def complete(self) -> bool:
+        return self.acceptance_errors == 0
 
 
 def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
-    """Read every log under `log_dir` and flatten it."""
+    """Read every log under `log_dir` and flatten it.
+
+    Export is an acceptance check as well as a projection. A log that did not
+    finish successfully, or that is missing or duplicating a sample listed in its
+    own dataset header, makes the export incomplete. The caller must not treat
+    the resulting records as a complete run.
+    """
     infos = list_eval_logs(str(log_dir), recursive=True)
     observations: list[Observation] = []
     errors = 0
     missing_raw = 0
     empty = 0
     truncated = 0
+    failed_logs = 0
+    missing_observations = 0
+    unexpected_observations = 0
+    seen: Counter[tuple[str, str, str]] = Counter()
+
     for info in infos:
         log = read_eval_log(info.name, resolve_attachments=True)
+        if log.status != "success" or log.error is not None:
+            failed_logs += 1
+
+        actual_ids = [str(sample.id) for sample in (log.samples or [])]
+        expected_ids = _dataset_sample_ids(log)
+        if expected_ids:
+            missing_observations += len(expected_ids - set(actual_ids))
+            unexpected_observations += len(set(actual_ids) - expected_ids)
+        elif (log.eval.dataset.samples if log.eval.dataset else None) is not None:
+            expected_count = int(log.eval.dataset.samples or 0)
+            missing_observations += max(0, expected_count - len(actual_ids))
+            unexpected_observations += max(0, len(actual_ids) - expected_count)
+
         for observation in observations_from_log(log):
             observations.append(observation)
+            identity = (
+                observation.run_id or observation.run_label or "",
+                observation.model_label,
+                observation.observation_id,
+            )
+            seen[identity] += 1
             if observation.error:
                 errors += 1
             else:
@@ -66,7 +115,18 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
         missing_raw_payloads=missing_raw,
         empty_responses=empty,
         truncated=truncated,
+        failed_logs=failed_logs,
+        missing_observations=missing_observations,
+        unexpected_observations=unexpected_observations,
+        duplicate_observations=sum(count - 1 for count in seen.values() if count > 1),
     )
+
+
+def _dataset_sample_ids(log: EvalLog) -> set[str]:
+    dataset = log.eval.dataset
+    if dataset is None:
+        return set()
+    return {str(sample_id) for sample_id in (dataset.sample_ids or [])}
 
 
 def observations_from_log(log: EvalLog) -> Iterator[Observation]:

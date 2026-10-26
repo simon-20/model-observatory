@@ -24,7 +24,9 @@ The settings that are not negotiable for this study, and why:
   the study exists to detect.
 * ``fail_on_error=False`` and ``continue_on_fail=True`` — a failed call must be
   recorded and the run must carry on. A weekly series with a missing week is
-  much worse than a weekly series with a recorded failure.
+  much worse than a weekly series with a recorded failure. Collection still
+  continues, but acceptance is strict: every returned log must have succeeded
+  and every planned observation must be present exactly once.
 * ``max_tasks`` is set to the task count so every model runs concurrently.
   Inspect otherwise defaults it to the number of distinct models, and with
   `model=None` on the call that default does not guarantee the fan-out we need.
@@ -38,7 +40,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -53,7 +55,29 @@ from inspect_ai.model import Model
 from model_observatory.config import ModelSpec, RunSpec
 from model_observatory.models import build_model
 from model_observatory.questions import QuestionBank, load_bank
-from model_observatory.task import meta_task_for, resolve_bank_path, task_for
+from model_observatory.task import (
+    cell_id,
+    expected_cells,
+    meta_task_for,
+    resolve_bank_path,
+    task_for,
+)
+
+
+def _preview(values: Sequence[str], limit: int = 4) -> str:
+    shown = ", ".join(values[:limit])
+    if len(values) > limit:
+        shown += f", ... (+{len(values) - limit} more)"
+    return shown
+
+
+def _log_problem(log: EvalLog, position: int) -> str | None:
+    parts: list[str] = []
+    if log.status != "success":
+        parts.append(f"log {position} has status {log.status!r}, not 'success'")
+    if log.error is not None:
+        parts.append(f"log {position} recorded a log-level error: {log.error.message}")
+    return "; ".join(parts) or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,16 +86,81 @@ class ModelResult:
     model_string: str
     logs: list[EvalLog] = field(default_factory=list)
     error: str | None = None
+    expected_ids: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def samples(self) -> int:
         return sum(len(log.samples or []) for log in self.logs)
 
     @property
-    def errors(self) -> int:
+    def expected_samples(self) -> int:
+        return len(self.expected_ids)
+
+    @property
+    def observed_ids(self) -> tuple[str, ...]:
+        return tuple(str(sample.id) for log in self.logs for sample in (log.samples or []))
+
+    @property
+    def sample_errors(self) -> int:
         return sum(
             1 for log in self.logs for sample in (log.samples or []) if sample.error is not None
         )
+
+    @property
+    def log_failures(self) -> tuple[str, ...]:
+        return tuple(
+            problem
+            for position, log in enumerate(self.logs, start=1)
+            if (problem := _log_problem(log, position)) is not None
+        )
+
+    @property
+    def missing_ids(self) -> tuple[str, ...]:
+        if self.error is not None:  # no logs were attempted for a build failure
+            return ()
+        return tuple(sorted(self.expected_ids.difference(self.observed_ids)))
+
+    @property
+    def unexpected_ids(self) -> tuple[str, ...]:
+        if self.error is not None:
+            return ()
+        return tuple(sorted(set(self.observed_ids).difference(self.expected_ids)))
+
+    @property
+    def duplicate_ids(self) -> tuple[str, ...]:
+        counts = Counter(self.observed_ids)
+        return tuple(sorted(identity for identity, count in counts.items() if count > 1))
+
+    @property
+    def errors(self) -> int:
+        return (
+            (1 if self.error is not None else 0)
+            + self.sample_errors
+            + len(self.log_failures)
+            + len(self.missing_ids)
+            + len(self.unexpected_ids)
+            + len(self.duplicate_ids)
+        )
+
+    @property
+    def complete(self) -> bool:
+        return self.errors == 0
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        problems: list[str] = []
+        if self.sample_errors:
+            problems.append(f"{self.sample_errors} sample(s) recorded errors")
+        problems.extend(self.log_failures)
+        if missing := self.missing_ids:
+            problems.append(f"missing {len(missing)} expected observation(s): {_preview(missing)}")
+        if unexpected := self.unexpected_ids:
+            problems.append(f"{len(unexpected)} unexpected observation(s): {_preview(unexpected)}")
+        if duplicates := self.duplicate_ids:
+            problems.append(
+                f"{len(duplicates)} duplicate observation id(s): {_preview(duplicates)}"
+            )
+        return tuple(problems)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,21 +168,38 @@ class RunSummary:
     run_label: str
     log_dir: Path
     results: list[ModelResult]
+    unassigned_logs: tuple[EvalLog, ...] = ()
 
     @property
     def samples(self) -> int:
         return sum(result.samples for result in self.results)
 
     @property
+    def expected_samples(self) -> int:
+        return sum(result.expected_samples for result in self.results)
+
+    @property
     def errors(self) -> int:
-        return sum(result.errors for result in self.results) + sum(
-            1 for result in self.results if result.error
-        )
+        return sum(result.errors for result in self.results) + len(self.unassigned_logs)
+
+    @property
+    def complete(self) -> bool:
+        return self.errors == 0
 
     @property
     def build_failures(self) -> list[ModelResult]:
         """Models that could not be built, so ran no tasks and produced no logs."""
         return [result for result in self.results if result.error is not None]
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        problems = [
+            f"{result.label}: {problem}" for result in self.results for problem in result.problems
+        ]
+        for position, log in enumerate(self.unassigned_logs, start=1):
+            problem = _log_problem(log, position) or "log could not be assigned to a model"
+            problems.append(f"unassigned log {position}: {problem}")
+        return tuple(problems)
 
 
 def default_run_label() -> str:
@@ -248,19 +354,31 @@ def run_collection(
         write(f"experiment: {len(experiment_tasks)} model(s) concurrently{shared}")
         logs += _eval_tasks(experiment_tasks, target)
 
-    results = _collect_results(prepared, logs, write)
-    summary = RunSummary(run_label=run_label, log_dir=target, results=results)
+    results, unassigned_logs = _collect_results(prepared, logs, write)
+    summary = RunSummary(
+        run_label=run_label,
+        log_dir=target,
+        results=results,
+        unassigned_logs=unassigned_logs,
+    )
 
     # Name any skipped models again at the very end: the per-model notice above is
     # emitted before the run and scrolls under Inspect's live display, so a build
     # failure is easy to miss once a long batch run is under way.
-    done = f"done: {summary.samples} observation(s), {summary.errors} error(s)"
+    done = (
+        f"done: {summary.samples}/{summary.expected_samples} observation(s), "
+        f"{summary.errors} error(s)"
+    )
     if summary.build_failures:
         for failure in summary.build_failures:
             write(f"skipped (build failed): {failure.label} — {failure.error}")
         labels = ", ".join(failure.label for failure in summary.build_failures)
         done += f"; {len(summary.build_failures)} model(s) skipped (build failed): {labels}"
     write(done)
+    if not summary.complete:
+        write("INCOMPLETE: this run must not be accepted as a complete collection")
+        for problem in summary.problems:
+            write(f"  {problem}")
     return summary
 
 
@@ -271,6 +389,7 @@ class _Prepared:
     label: str
     model_string: str
     batched: bool
+    expected_ids: frozenset[str] = field(default_factory=frozenset)
     experiment: Task | None = None
     meta: Task | None = None
     error: str | None = None
@@ -293,10 +412,28 @@ def _prepare(
     raised, so one broken model cannot keep the rest from running.
     """
     batched = bool(model_spec.params.get("batch"))
+    expected = {
+        cell_id(question_id, condition, index)
+        for question_id, condition, index in expected_cells(
+            bank,
+            samples=spec.samples_for(model_spec),
+            conditions=spec.conditions,
+        )
+    }
+    if spec.meta_prompt_for(model_spec):
+        expected.add(cell_id("meta", "direct", 1))
+    expected_ids = frozenset(expected)
+
     try:
         experiment_model = build_model(model_spec, spec)
     except Exception as exc:  # a broken model must not end the run
-        return _Prepared(model_spec.label, model_spec.model_string, batched, error=str(exc))
+        return _Prepared(
+            model_spec.label,
+            model_spec.model_string,
+            batched,
+            expected_ids=expected_ids,
+            error=str(exc),
+        )
 
     metadata = _run_metadata(
         model_spec,
@@ -338,6 +475,7 @@ def _prepare(
         model_spec.label,
         model_spec.model_string,
         batched,
+        expected_ids=expected_ids,
         experiment=experiment,
         meta=meta,
     )
@@ -356,21 +494,41 @@ def _collect_results(
     prepared: list[_Prepared],
     logs: list[EvalLog],
     write: Callable[[str], None],
-) -> list[ModelResult]:
+) -> tuple[list[ModelResult], tuple[EvalLog, ...]]:
     """Group the flat log list back onto each model by its recorded label."""
     by_label: dict[str | None, list[EvalLog]] = defaultdict(list)
     for log in logs:
         by_label[(log.eval.metadata or {}).get("model_label")].append(log)
 
+    known_labels = {item.label for item in prepared}
+    unassigned = tuple(
+        log for log in logs if (log.eval.metadata or {}).get("model_label") not in known_labels
+    )
+
     results: list[ModelResult] = []
     for item in prepared:
         if item.error is not None:
-            results.append(ModelResult(item.label, item.model_string, error=item.error))
+            results.append(
+                ModelResult(
+                    item.label,
+                    item.model_string,
+                    expected_ids=item.expected_ids,
+                    error=item.error,
+                )
+            )
             continue
-        result = ModelResult(item.label, item.model_string, logs=by_label.get(item.label, []))
-        write(f"{item.label}: {result.samples} observation(s), {result.errors} error(s)")
+        result = ModelResult(
+            item.label,
+            item.model_string,
+            logs=by_label.get(item.label, []),
+            expected_ids=item.expected_ids,
+        )
+        write(
+            f"{item.label}: {result.samples}/{result.expected_samples} observation(s), "
+            f"{result.errors} error(s)"
+        )
         results.append(result)
-    return results
+    return results, unassigned
 
 
 def _eval_tasks(tasks: list[Task], target: Path) -> list[EvalLog]:
