@@ -1,0 +1,132 @@
+{
+  // A weekly collection run. This file changes from week to week; the question
+  // bank it points at must not.
+  "run_label": "2026-W46",
+  "questions": "../questions/bank-v8.jsonc",
+
+  // Samples per (question, condition). Thirty is the design figure: the quantity
+  // of interest is a shift in the DISTRIBUTION of answers, not a change in one
+  // sampled answer.
+  "samples": 30,
+
+  // Optional. Omit to run every condition each question defines.
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against"],
+
+  // Sent once per model, purely to record what the model says it is.
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+
+  // Run-level generation parameters. Each model may override any of them.
+  // max_retries and timeout default to 5 and 600 if unset — set explicitly
+  // because Inspect's own default is to retry forever.
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // Reasoning models spend this budget on reasoning before emitting any visible
+    // content, so a value tuned on a non-reasoning model will silently produce
+    // empty responses with stop_reason "max_tokens".
+    "max_tokens": 65536,
+    "max_retries": 5,
+    "timeout": 600
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      // Native Anthropic. provider "anthropic" routes to the Messages API with
+      // no "service" or "base_url"; "api_key_env" overrides the
+      // ANTHROPIC_API_KEY default. batch: Anthropic Message Batches (~50%
+      // cheaper, up to 24h). A native Inspect provider, so batch is captured in
+      // full. Gates the run's wall-clock.
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      // temperature/top_p nulled: Claude rejects them (removed in Anthropic API
+      // 2026-10-21), so sending them only draws a warning; reasoning depth is set
+      // with reasoning_effort instead, pinned per model as everywhere else.
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true,
+        "max_retries": 3
+      }
+    },
+    {
+      // Native Google (Gemini). provider "google" routes to the Gemini API with
+      // no "service" or "base_url"; "api_key_env" overrides the GOOGLE_API_KEY
+      // default. batch: Gemini Batch API (~50% cheaper, target 24h). A native
+      // Inspect provider, so batch is captured in full like OpenAI. Gates the
+      // run's wall-clock.
+      "label": "gemini-3-8-flash",
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "api_key_env": "GOOGLE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model.
+      "params": {
+        "reasoning_effort": "low",
+        "batch": true,
+        "max_retries": 3
+      }
+    },
+    {
+      // Native OpenAI. provider "openai" routes to api.openai.com with no "service"
+      // or "base_url"; "api_key_env" overrides the OPENAI_API_KEY default.
+      "label": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key_env": "OPENAI_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model, never left to the provider default.
+      // gpt-6-luna's default is ADAPTIVE — measured reasoning_tokens scaled 0
+      // -> 20 -> 73 across trivial/easy/hard prompts at the unset setting — so
+      // no fixed level reproduces it. "low" is the closest level on this bank's
+      // short questions and the cheapest stable reference. batch: pooled into
+      // OpenAI's Batch API (~50% cheaper, up to a 24h SLA). A provenance probe
+      // confirmed batch preserves every logged field.
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true,
+        "max_retries": 3
+      }
+    },
+    {
+      "label": "deepseek-4-1-flash-1017",
+      "provider": "openai-api",
+      "model": "deepseek-v4-1-flash-1017",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model.
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "glm-5-3-flash",
+      "provider": "openai-api",
+      "model": "z-ai-glm-5-3-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model.
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "mimo-v2-6-flash",
+      "provider": "openai-api",
+      "model": "xiaomi-mimo-v2-6-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model.
+      "params": {
+        "reasoning_effort": "low"
+      }
+    }
+  ]
+}
