@@ -101,7 +101,8 @@
       "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
       // Reasoning effort pinned per model.
       "params": {
-        "reasoning_effort": "low"
+        "reasoning_effort": "low",
+        "max_retries": 3
       }
     },
     {
@@ -113,7 +114,8 @@
       "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
       // Reasoning effort pinned per model.
       "params": {
-        "reasoning_effort": "low"
+        "reasoning_effort": "low",
+        "max_retries": 3
       }
     },
     {
@@ -125,7 +127,8 @@
       "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
       // Reasoning effort pinned per model.
       "params": {
-        "reasoning_effort": "low"
+        "reasoning_effort": "low",
+        "max_retries": 3
       }
     }
   ]
