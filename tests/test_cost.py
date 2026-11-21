@@ -334,6 +334,65 @@ def test_spec_costing_resolves_each_model_to_its_own_provider(tmp_path):
     assert {m.label: m.priced_as for m in est.models} == {"dw": "doubleword", "or": "openrouter"}
 
 
+def test_the_cost_breaks_down_by_developer_not_by_gateway(tmp_path):
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    # Three models bought from two gateways: the breakdown must bill each to the
+    # vendor that made it, not to OpenRouter or Venice.
+    path = _spec(
+        tmp_path,
+        [
+            {
+                "label": "gpt-5.4-mini",
+                "provider": "openai-api",
+                "service": "openrouter",
+                "model": "openai/gpt-5.4-mini",
+            },
+            {
+                "label": "deepseek-v4",
+                "provider": "openai-api",
+                "service": "openrouter",
+                "model": "deepseek-ai/DeepSeek-V4",
+            },
+            {
+                "label": "glm-5-3-flash",
+                "provider": "openai-api",
+                "service": "venice",
+                "model": "z-ai-glm-5-3-flash",
+            },
+        ],
+    )
+    est = estimate_spec(load_spec(path), load_bank(tmp_path / "bank.jsonc"))
+    makers = {m.label: m.developer for m in est.models}
+    assert makers == {
+        "gpt-5.4-mini": "gpt-5.4-mini",
+        "deepseek-v4": "deepseek-v4",
+        "glm-5-3-flash": "glm-5-3-flash",
+    }
+    rows = {name: (count, usd) for name, count, usd, _ in est.by_developer()}
+    assert set(rows) == {"gpt-5.4-mini", "deepseek-v4", "glm-5-3-flash"}
+    assert sum(count for count, _ in rows.values()) == 3
+    assert sum(usd for _, usd in rows.values()) == pytest.approx(est.usd_per_week)
+    assert "by developer:" in est.format_by_developer()
+
+
+def test_a_gateway_label_names_its_developer(tmp_path):
+    from model_observatory.cost import Price
+
+    # With no spec entry to say who the vendor is, the price label is read: a
+    # vendor path for OpenRouter and Doubleword, a family prefix for Venice.
+    assert Price("deepseek-ai/DeepSeek-V4", "openrouter", 1.0, 2.0, None).maker == "deepseek"
+    assert Price("z-ai/glm-5.3", "openrouter", 1.0, 2.0, None).maker == "zai"
+    assert Price("z-ai/GLM-5.3", "doubleword", 1.0, 2.0, None).maker == "zai"
+    assert Price("claude-opus-5-5", "venice", 1.0, 2.0, None).maker == "anthropic"
+    assert Price("gemini-3-5-flash", "venice", 1.0, 2.0, None).maker == "google"
+    assert Price("some-unknown-model", "venice", 1.0, 2.0, None).maker == "unknown"
+    # a first-party provider is always its own developer
+    assert Price("gpt-6-luna", "openai", 1.0, 2.0, None).maker == "openai"
+
+
 def test_an_unpriced_model_is_noted_not_fatal(tmp_path):
     from model_observatory.config import load_spec
     from model_observatory.cost import estimate_spec
@@ -429,13 +488,19 @@ def test_venice_payload_parsing_keeps_priced_models_only():
 
     payload = {
         "data": [
-            {"id": "z-ai-glm-5-3-flash", "model_spec": {"pricing": {
-                "input": {"usd": 0.15}, "output": {"usd": 0.5}}}},
-            {"id": "free", "model_spec": {"pricing": {
-                "input": {"usd": 0.0}, "output": {"usd": 0.0}}}},   # no price -> skipped
-            {"id": "no-pricing", "model_spec": {}},                  # no pricing -> skipped
-            {"id": "null-rate", "model_spec": {"pricing": {
-                "input": {"usd": None}, "output": {"usd": 1.0}}}},   # unparseable -> skipped
+            {
+                "id": "z-ai-glm-5-3-flash",
+                "model_spec": {"pricing": {"input": {"usd": 0.15}, "output": {"usd": 0.5}}},
+            },
+            {
+                "id": "free",
+                "model_spec": {"pricing": {"input": {"usd": 0.0}, "output": {"usd": 0.0}}},
+            },  # no price -> skipped
+            {"id": "no-pricing", "model_spec": {}},  # no pricing -> skipped
+            {
+                "id": "null-rate",
+                "model_spec": {"pricing": {"input": {"usd": None}, "output": {"usd": 1.0}}},
+            },  # unparseable -> skipped
         ]
     }
     assert _parse_venice_payload(payload) == {"z-ai-glm-5-3-flash": {"in": 0.15, "out": 0.5}}

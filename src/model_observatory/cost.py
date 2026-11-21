@@ -70,6 +70,68 @@ def strip_snapshot_date(name: str) -> str:
     return _SNAPSHOT_DATE.sub("", name)
 
 
+#: Vendor slug prefixes in the price mirror (OpenRouter) -> the developer that
+#: actually makes the model. Only consulted for names no developer is known for
+#: otherwise (a model reached through a gateway such as Venice or OpenRouter).
+_VENDOR_PREFIXES: dict[str, str] = {
+    "anthropic": "anthropic",
+    "openai": "openai",
+    "google": "google",
+    "deepseek-ai": "deepseek",
+    "deepseek": "deepseek",
+    "z-ai": "zai",
+    "zai-org": "zai",
+    "moonshotai": "moonshot",
+    "qwen": "qwen",
+    "xiaomi": "xiaomi",
+    "minimax": "minimax",
+    "meta-llama": "meta",
+    "meta": "meta",
+    "meta-models": "meta",
+    "mistralai": "mistral",
+    "nvidia": "nvidia",
+    "tencent": "tencent",
+    "thinkingmachines": "thinkingmachines",
+    "x-ai": "xai",
+    "microsoft": "microsoft",
+    "amazon": "amazon",
+    "cohere": "cohere",
+    "gemini": "google",
+    "claude": "anthropic",
+    "gpt": "openai",
+    "glm": "zai",
+    "kimi": "moonshot",
+    "mimo": "xiaomi",
+    "llama": "meta",
+}
+
+#: Gateway vendors a label may be counted under without naming its developer.
+_GATEWAYS = frozenset({"openrouter", "venice", "doubleword"})
+
+
+def _developer(provider: str, label: str, developer: str | None = None) -> str:
+    """The developer a model is attributed to, for a per-developer breakdown.
+
+    A first-party provider is its own developer; a gateway (OpenRouter, Venice,
+    Doubleword) hosts other vendors' models, so those fall back to the vendor slug
+    in the model label (`deepseek-ai/...`, `z-ai/...`), or `unknown` upstream of a
+    gateway. `developer` overrides everything, for a spec entry's known vendor.
+    """
+    if developer:
+        return developer
+    if provider not in _GATEWAYS:
+        return provider
+    prefix = label.split("/", 1)[0].lower()
+    if prefix != label.lower():
+        return _VENDOR_PREFIXES.get(prefix, "unknown")
+    # Venice labels carry no vendor path, only the model name (`gemini-3-5-flash`,
+    # `z-ai-glm-5-3`); read the family from the start of the name.
+    for vendor, maker in _VENDOR_PREFIXES.items():
+        if prefix.startswith(vendor):
+            return maker
+    return "unknown"
+
+
 @dataclass(frozen=True, slots=True)
 class Price:
     label: str
@@ -77,6 +139,14 @@ class Price:
     price_in: float | None
     price_out: float | None
     total: float | None
+    #: The model's developer (anthropic, openai, ...), which differs from
+    #: `provider` whenever the price list is a gateway that hosts other vendors.
+    developer: str | None = None
+
+    @property
+    def maker(self) -> str:
+        """The developer to report this price under."""
+        return _developer(self.provider, self.label, self.developer)
 
     def rates(self, ratio: float) -> tuple[float, float]:
         if self.price_in is not None and self.price_out is not None:
@@ -584,6 +654,9 @@ class SpecModelCost:
     note: str | None = None
     tier: str = "standard"  # the tier this model was costed at
     tier_exact: bool = True  # True if an exact tier price was found, False if approximated
+    #: The developer to report the cost under, which is not the vendor that sold
+    #: it when a gateway (OpenRouter, Venice) hosts another vendor's model.
+    developer: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -611,22 +684,92 @@ class SpecEstimate:
     def gbp_per_month(self, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> float:
         return self.usd_per_month / usd_per_gbp
 
+    def by_developer(self) -> list[tuple[str, int, float, float]]:
+        """(maker, models, usd_per_week, usd_per_month), dearest first.
 
-def resolve_spec_model(provider: str, service: str | None, model: str) -> tuple[Price, str]:
-    """Map a spec entry onto a priced model, preferring an exact provider scope."""
+        The gateway a model is bought from (OpenRouter, Venice, Doubleword) is
+        not its developer, so an OpenRouter-hosted DeepSeek model is billed to
+        DeepSeek and a Venice-hosted Gemini model to Google.
+        """
+        totals: dict[str, tuple[int, float]] = {}
+        for m in self.models:
+            name = m.developer or "unknown"
+            count, usd = totals.get(name, (0, 0.0))
+            totals[name] = (count + 1, usd + m.usd_per_week)
+        rows = [(name, count, usd, usd * WEEKS_PER_MONTH) for name, (count, usd) in totals.items()]
+        return sorted(rows, key=lambda r: (-r[2] - r[1] * 1e-6, r[0]))
+
+    def format_by_developer(self) -> list[str]:
+        """The per-developer breakdown as printable lines: a total, then a share."""
+        rows = self.by_developer()
+        if not rows:
+            return []
+        name_w = max(len("developer"), max(len(name) for name, *_ in rows))
+        model_w = max(len("1 model"), 9)
+        month_w = max(len(f"${r[3]:,.2f}") for r in rows)
+        header = f"  {'developer':<{name_w}}  {'models':>{model_w}}  {'/week':>9}"
+        out = ["", "by developer:", f"{header}  {'/month':>{month_w}}  share"]
+        for name, count, usd, usd_month in rows:
+            share = usd_month / self.usd_per_month if self.usd_per_month else 0.0
+            plural = "s" if count != 1 else ""
+            out.append(
+                f"  {name:<{name_w}}  {f'{count} model{plural}':>{model_w}}"
+                f"  ${usd:>8,.2f}  ${usd_month:>{month_w - 1},.2f}  {share * 100:>4.0f}%"
+            )
+        return out
+
+
+def _priced_by(provider: str, service: str | None) -> str:
+    """Whose price list a model of this spec entry is looked up in.
+
+    The gateway's service (doubleword, openrouter, venice) when it has a price
+    list, otherwise the provider itself (openai, anthropic, google).
+    """
     for scope in (service, provider):
         if scope in PROVIDERS:
-            return lookup(model, provider=scope), f"{scope}"
+            return scope
+    return provider
+
+
+def _attributed(price: Price, *, developer: str | None) -> Price:
+    """`price` with its developer filled in, keeping where the number came from."""
+    return Price(
+        price.label,
+        price.provider,
+        price.price_in,
+        price.price_out,
+        price.total,
+        developer=developer,
+    )
+
+
+def resolve_spec_model(
+    provider: str, service: str | None, model: str, label: str | None = None
+) -> tuple[Price, str]:
+    """Map a spec entry onto a priced model, preferring an exact provider scope.
+
+    The returned `Price` records the vendor whose price list supplied it — a
+    gateway service such as openrouter or venice — so `Price.provider` says where
+    the number came from. `label` is the spec entry's own label; it lets a vendor
+    only reachable through such a gateway (DeepSeek, Z.ai, Moonshot, ...) still be
+    reported under its developer when the cost is broken down by developer.
+    """
+    priced_by = _priced_by(provider, service)
+    if priced_by != provider and provider not in _NATIVE_PROVIDER_TIERS:
+        maker = label  # a spec entry on a gateway names its own vendor
+
+    for scope in (service, provider):
+        if scope in PROVIDERS:
+            price = lookup(model, provider=scope)
+            return _attributed(price, developer=maker), f"{scope}"
     # First-party providers (openai/anthropic/google) have no price list of their
     # own; price them from the mirror of the vendor catalogue, which also carries
     # exact :batch rates. The vendor slug scopes the match to that namespace so a
     # bare model id can't collide with another provider's lookalike.
     if provider in _NATIVE_PROVIDER_TIERS and _PRICE_MIRROR in PROVIDERS:
         try:
-            return (
-                lookup(f"{provider}/{model}", provider=_PRICE_MIRROR),
-                f"{provider} (via {_PRICE_MIRROR})",
-            )
+            price = lookup(f"{provider}/{model}", provider=_PRICE_MIRROR)
+            return _attributed(price, developer=provider), f"{provider} (via {_PRICE_MIRROR})"
         except CostError:
             pass
     price = lookup(model)  # unscoped; may be priced by a provider you are not using
@@ -658,16 +801,31 @@ def estimate_spec(
                     0.0,
                     None,
                     "hand-collected, no API cost",
+                    developer=model.label,
                 )
             )
             continue
         try:
-            price, priced_as = resolve_spec_model(model.provider, model.service, model.model)
+            price, priced_as = resolve_spec_model(
+                model.provider, model.service, model.model, model.label
+            )
         except CostError as exc:
             out.append(
-                SpecModelCost(model.label, model.model_string, samples, calls, 0.0, None, str(exc))
+                SpecModelCost(
+                    model.label,
+                    model.model_string,
+                    samples,
+                    calls,
+                    0.0,
+                    None,
+                    str(exc),
+                    developer=model.label,
+                )
             )
             continue
+        # A gateway service (openrouter, venice, doubleword) sold this model, so its
+        # own label names the developer; a native provider is the developer.
+        gateway = _priced_by(model.provider, model.service) != model.provider
         rate_in, rate_out = price.rates(price_ratio)
         # The tier a model actually runs at comes from its own params; the run-wide
         # `tier` is only the default for models that set none.
@@ -695,6 +853,10 @@ def estimate_spec(
                 priced_as,
                 tier=model_tier,
                 tier_exact=exact is not None or model_tier == "standard",
+                # A spec entry names the vendor it is bought from; that wins over
+                # the vendor slug of whichever price list (openrouter, venice) sold
+                # it, which is only a stand-in when the entry names none.
+                developer=model.label if gateway else price.maker,
             )
         )
     return SpecEstimate(cells=cells, models=tuple(out), tier=tier)
@@ -718,6 +880,7 @@ def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_
         f"per year       ${est.usd_per_year:,.2f}",
         f"Prices as at {PRICES_AS_AT}.",
     ]
+    lines += est.format_by_developer()
     return "\n".join(lines)
 
 

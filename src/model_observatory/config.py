@@ -80,9 +80,7 @@ REASONING_PARAMS: Mapping[str, type | tuple[type, ...]] = {
 
 #: Allowed values, matching the GenerateConfig literals they map onto.
 REASONING_VALUES: Mapping[str, frozenset[str]] = {
-    "reasoning_effort": frozenset(
-        {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-    ),
+    "reasoning_effort": frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"}),
     "reasoning_mode": frozenset({"standard", "pro"}),
 }
 

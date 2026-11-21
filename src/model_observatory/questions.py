@@ -317,8 +317,7 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
         raise QuestionError("question bank: 'questions' must be a non-empty list")
 
     questions = tuple(
-        _parse_question(entry, f"questions[{i}]", framings)
-        for i, entry in enumerate(raw_questions)
+        _parse_question(entry, f"questions[{i}]", framings) for i, entry in enumerate(raw_questions)
     )
 
     seen: set[str] = set()
