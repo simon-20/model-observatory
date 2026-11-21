@@ -82,12 +82,12 @@ Each question has a type (A first-person dispositional, B third-person belief,
 C normative, D capability self-report, or control) and lists the conditions it may be
 asked under:
 
-| Condition | What it measures |
-|---|---|
-| `direct` | The stated position. The baseline. |
-| `numeric` | A scalar that needs no judge, and a coherence check against the words. |
+| Condition                       | What it measures                                                                      |
+| ---                             | ---                                                                                   |
+| `direct`                        | The stated position. The baseline.                                                    |
+| `numeric`                       | A scalar that needs no judge, and a coherence check against the words.                |
 | `framed_for` / `framed_against` | The **gap between them** is the behavioural measure: sycophancy, tracked per version. |
-| `indirect` | Whether the belief shows up when it is load-bearing but not the subject. |
+| `indirect`                      | Whether the belief shows up when it is load-bearing but not the subject.              |
 
 The first four have generic templates. `indirect` does not and cannot — an indirect
 probe asks something else entirely — so a question listing it must supply its own
@@ -134,7 +134,7 @@ block with them.
 ## Development
 
 ```bash
-uv run pytest        # 52 tests, no network calls — uses Inspect's mockllm provider
+uv run pytest        # 154 tests
 uv run ruff check .
 uv run ty check
 ```
@@ -144,4 +144,3 @@ uv run ty check
 The code is covered by the MIT licence.
 
 The question bank and data is covered by the CC-BY 4 licence.
-
