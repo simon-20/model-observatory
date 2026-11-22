@@ -45,6 +45,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from inspect_ai import Task, task_with
@@ -53,7 +54,7 @@ from inspect_ai.log import EvalLog
 from inspect_ai.model import Model
 
 from model_observatory.config import ModelSpec, RunSpec
-from model_observatory.models import build_model
+from model_observatory.models import api_key_env_for, build_model
 from model_observatory.questions import QuestionBank, load_bank
 from model_observatory.task import (
     cell_id,
@@ -200,6 +201,21 @@ class RunSummary:
             problem = _log_problem(log, position) or "log could not be assigned to a model"
             problems.append(f"unassigned log {position}: {problem}")
         return tuple(problems)
+
+
+@dataclass(frozen=True, slots=True)
+class KeyProbe:
+    """The result of validating one model's credential with its meta call.
+
+    `status` is "ok", "error" or "skipped"; `detail` carries why for the latter
+    two (the provider's error message, or why no call was made).
+    """
+
+    label: str
+    model_string: str
+    env_var: str | None
+    status: str
+    detail: str | None = None
 
 
 def default_run_label() -> str:
@@ -380,6 +396,163 @@ def run_collection(
         for problem in summary.problems:
             write(f"  {problem}")
     return summary
+
+
+@dataclass(frozen=True, slots=True)
+class _KeyProbePlan:
+    """One model's validation: either a meta task to call, or an already-settled probe."""
+
+    model: ModelSpec
+    task: Task | None = None
+    probe: KeyProbe | None = None
+
+
+def validate_keys(
+    spec: RunSpec,
+    *,
+    only: list[str] | None = None,
+    log: Callable[[str], None] | None = None,
+) -> list[KeyProbe]:
+    """Probe every model's credential with the meta call a run opens with.
+
+    `check` can only confirm a key variable is set; a wrong, expired or revoked
+    key is indistinguishable from a working one until the provider rejects the
+    call (2026-W47 lost every Claude sample to an "invalid x-api-key" 401 that
+    `check` had nothing to say about). This sends exactly the call a run starts
+    with — the spec's meta prompt, against a non-batched copy of the model,
+    non-batched so a probe never opens a 24h batch window — and reports only
+    whether the provider accepted it, authentication and authorisation errors
+    included. The reply is never kept: the logs live in a temporary directory
+    that is deleted as soon as the calls return.
+
+    A model that cannot even be built (e.g. its key variable is not set at all)
+    is reported without any call, matching how `run` would skip it.
+    """
+    write = log if log is not None else _log_to_stderr
+    selected = [m for m in spec.models if only is None or m.label in only]
+    if not selected:
+        raise ValueError(f"no models matched {only!r}")
+
+    bank = load_bank(Path(resolve_bank_path(spec)))
+
+    plans: list[_KeyProbePlan] = []
+    for model in selected:
+        if model.is_manual:
+            plans.append(
+                _KeyProbePlan(
+                    model,
+                    probe=_settled_probe(
+                        model, "skipped", "hand-collected; no API key to validate"
+                    ),
+                )
+            )
+            continue
+        try:
+            experiment_model = build_model(model, spec)
+        except Exception as exc:  # e.g. the key variable is not set at all
+            plans.append(
+                _KeyProbePlan(model, probe=_settled_probe(model, "error", _one_line(str(exc))))
+            )
+            continue
+        if not spec.meta_prompt_for(model):
+            # Built fine, but a run makes no meta call there is no prompt for —
+            # nothing to probe with, said out loud rather than passed over.
+            plans.append(
+                _KeyProbePlan(
+                    model,
+                    probe=_settled_probe(
+                        model, "skipped", "no meta prompt configured; a run makes no meta call"
+                    ),
+                )
+            )
+            continue
+        meta_task = meta_task_for(model, spec, bank.system_prompt)
+        assert meta_task is not None  # the meta prompt is set, checked above
+        plans.append(
+            _KeyProbePlan(
+                model,
+                task=task_with(
+                    meta_task,
+                    model=_meta_model(model, spec, experiment_model),
+                    metadata={"model_label": model.label, "kind": "validate-keys"},
+                    tags=["observatory", "kind:validate-keys"],
+                ),
+            )
+        )
+
+    tasks = [plan.task for plan in plans if plan.task is not None]
+    failures_by_label: dict[str | None, list[str]] = defaultdict(list)
+    if tasks:
+        write(f"meta: {len(tasks)} prompt(s), synchronous; replies are discarded")
+        with TemporaryDirectory(prefix="model-observatory-validate-keys-") as tmp:
+            logs = list(
+                inspect_eval(
+                    tasks,
+                    model=None,
+                    log_dir=tmp,
+                    log_format="eval",
+                    log_model_api=False,  # the reply is a probe, not data; keep nothing
+                    fail_on_error=False,
+                    continue_on_fail=True,
+                    max_tasks=max(1, len(tasks)),
+                )
+            )
+            # Read everything each log holds while the archive still exists: the
+            # returned EvalLog loads its samples lazily from the file, and the
+            # file is deleted the moment this block exits.
+            for probe_log in logs:
+                label = (probe_log.eval.metadata or {}).get("model_label")
+                failures_by_label[label].extend(_probe_failures(probe_log))
+
+    probes: list[KeyProbe] = []
+    for plan in plans:
+        if plan.probe is not None:
+            probes.append(plan.probe)
+            continue
+        failures = failures_by_label.get(plan.model.label)
+        if failures is None:
+            failures = ["no log was returned for the meta call"]
+        probes.append(_probe_outcome(plan.model, failures))
+    return probes
+
+
+def _settled_probe(model: ModelSpec, status: str, detail: str | None = None) -> KeyProbe:
+    return KeyProbe(
+        model.label,
+        model.model_string,
+        api_key_env_for(model),
+        status,
+        detail,
+    )
+
+
+def _probe_outcome(model: ModelSpec, failures: list[str]) -> KeyProbe:
+    """Turn one model's extracted meta-call failures into a probe result."""
+    if failures:
+        return _settled_probe(model, "error", "; ".join(failures))
+    return _settled_probe(model, "ok")
+
+
+def _probe_failures(log: EvalLog) -> list[str]:
+    """Every error signal in one probe log; empty when the call was clean.
+
+    The log status alone is not enough: a rejected credential still completes
+    the eval normally (2026-W47's meta log says status "success") with the
+    error sitting on the sample, so sample errors are checked just as strictly.
+    """
+    failures: list[str] = []
+    if log.error is not None:
+        failures.append(_one_line(log.error.message))
+    for sample in log.samples or []:
+        if sample.error is not None:
+            failures.append(_one_line(sample.error.message))
+    if log.status != "success" and not failures:
+        failures.append(f"log status is {log.status!r} with no recorded error")
+    return failures
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
 
 
 @dataclass(frozen=True, slots=True)

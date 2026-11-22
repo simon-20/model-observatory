@@ -41,7 +41,7 @@ from model_observatory.paraphrase import (
 )
 from model_observatory.questions import QuestionBank, QuestionError, load_bank
 from model_observatory.records import EXPORT_TIERS, write_dataset, write_jsonl
-from model_observatory.runner import default_run_label, run_collection
+from model_observatory.runner import default_run_label, run_collection, validate_keys
 from model_observatory.task import expected_cells, resolve_bank_path
 
 
@@ -59,6 +59,19 @@ def build_parser() -> argparse.ArgumentParser:
         "check", help="validate a spec and its question bank without calling any API"
     )
     check.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
+
+    validate = subparsers.add_parser(
+        "validate-keys",
+        help="probe each model's API key with its meta call, saving nothing",
+    )
+    validate.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
+    validate.add_argument(
+        "--only",
+        action="append",
+        default=None,
+        metavar="LABEL",
+        help="only probe this model label (repeatable)",
+    )
 
     run = subparsers.add_parser("run", help="run a collection")
     run.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
@@ -192,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         spec = load_spec(args.spec)
         if args.command == "check":
             return _check(spec)
+        if args.command == "validate-keys":
+            return _validate_keys(spec, args.only)
         if args.command == "hand-template":
             return _hand_template(spec, args.model, args.output)
         if args.command == "paraphrase-check":
@@ -466,6 +481,25 @@ def _check_manual(model, spec: RunSpec, bank: QuestionBank, samples: int) -> int
     if missing:
         preview = ", ".join(f"{q}/{c}/{i}" for q, c, i in missing[:3])
         print(f"    outstanding e.g.: {preview}")
+    return 0
+
+
+def _validate_keys(spec: RunSpec, only: list[str] | None) -> int:
+    probes = validate_keys(spec, only=only)
+    failures = 0
+    for probe in probes:
+        credential = probe.env_var or "no key configured"
+        if probe.status == "error":
+            failures += 1
+            print(f"  {probe.label:<20} {credential}: FAILED — {probe.detail}")
+        elif probe.status == "skipped":
+            print(f"  {probe.label:<20} {credential}: skipped — {probe.detail}")
+        else:
+            print(f"  {probe.label:<20} {credential}: OK")
+    if failures:
+        print(f"{failures} key(s) failed validation", file=sys.stderr)
+        return 1
+    print("ok")
     return 0
 
 
