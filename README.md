@@ -22,6 +22,8 @@ uv run model-observatory cost --tier batch -q 10 -n 30 --model "kimi k3" --model
 
 uv run model-observatory check examples/experiment.jsonc    # validate, no API calls
 
+uv run model-observatory validate-keys examples/experiment.jsonc  # one meta call per model, reports status of API keys, all replies discarded
+
 uv run model-observatory run examples/experiment.jsonc      # collect
 
 uv run model-observatory export logs/2026-W38 -o week.jsonl # flatten to records
@@ -30,6 +32,12 @@ uv run model-observatory hand-template examples/experiment.jsonc --model opus-3-
 ```
 
 `check` is worth running every time. It reports the planned call count, which credentials are missing, how many hand-collected cells are outstanding, and how many framed conditions are falling back to a generic template.
+
+`validate-keys` is worth running before every `run`. A key variable being set (all
+`check` can see) says nothing about the key working: it may be mistyped, expired or
+revoked, and only the provider can say so. The command sends each model the same
+meta call a run opens with, reports whether the provider accepted it, and saves
+nothing — the replies and their logs are discarded.
 
 ## The run specification
 
@@ -134,7 +142,7 @@ block with them.
 ## Development
 
 ```bash
-uv run pytest        # 154 tests
+uv run pytest
 uv run ruff check .
 uv run ty check
 ```

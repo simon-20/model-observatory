@@ -1,0 +1,12 @@
+# https://panache.bz/panache.schema.json
+#:schema https://panache.bz/panache.schema.json
+
+[format]
+# Match the repo's former Biome style: never insert or join line breaks;
+# paragraphs render as the author wrote them.
+wrap = "preserve"
+# Keep tables flush at column 0, as Biome did
+table-indent = 0
+# math defaults to "reflow", which hard-wraps over-width display formulas;
+# "preserve" keeps authored display lines intact instead.
+math = "preserve"
