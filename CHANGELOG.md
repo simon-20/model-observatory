@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Removed, Security.
 
+## [0.1.2] - 2026-11-27
+
+### Changed
+
+- Upgraded `inspect-ai` to `0.3.292`, which incorporates the fix to the single-error-fails-whole-batch bug reported in https://github.com/UKGovernmentBEIS/inspect_ai/issues/6042
+
 ## [0.1.1] - 2026-11-22
 
 ### Added
