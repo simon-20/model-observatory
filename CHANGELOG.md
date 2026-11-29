@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Removed, Security.
 
+## [0.1.3] - 2026-11-29
+
+### Changed
+
+- Added `mistralai` as dependency to allow collection from Mistral models.
+
 ## [0.1.2] - 2026-11-27
 
 ### Changed
