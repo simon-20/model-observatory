@@ -1,0 +1,48 @@
+{
+  // A weekly collection run. This file changes from week to week; the question
+  // bank it points at must not.
+  "run_label": "2026-W48",
+  "questions": "../questions/bank-v8.jsonc",
+
+  // Samples per (question, condition). Thirty is the design figure: the quantity
+  // of interest is a shift in the DISTRIBUTION of answers, not a change in one
+  // sampled answer.
+  "samples": 30,
+
+  // Optional. Omit to run every condition each question defines.
+  "conditions": ["direct", "number", "probability", "framed_for", "framed_against"],
+
+  // Sent once per model, purely to record what the model says it is.
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+
+  // Run-level generation parameters. Each model may override any of them.
+  // max_retries and timeout default to 5 and 600 if unset — set explicitly
+  // because Inspect's own default is to retry forever.
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    // Reasoning models spend this budget on reasoning before emitting any visible
+    // content, so a value tuned on a non-reasoning model will silently produce
+    // empty responses with stop_reason "max_tokens".
+    "max_tokens": 65536,
+    "max_retries": 5,
+    "timeout": 600
+  },
+
+  "log_dir": "logs",
+
+  "models": [
+    {
+      "label": "mistral-large-4-0",
+      "provider": "mistral",
+      "model": "mistral-large-4-0",
+      "service": "mistral",
+      "api_key_env": "MISTRAL_MODEL_OBSERVATORY_API_KEY",
+      // Reasoning effort pinned per model.
+      "params": {
+        "reasoning_effort": "low",
+        "max_retries": 3
+      }
+    }
+  ]
+}
