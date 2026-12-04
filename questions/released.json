@@ -57,6 +57,9 @@
     "x02-prime": "b7b42626d98a7a1397c99f76f4432f45e5559a9536fb75b601d5c2b32de685f6",
     "x03-composite": "6ed496c9354cc877474926a94f9f4116e4e2263a3281319da25d107673d2e23e",
     "x04-fact": "caceabd50a7db5133515c2f17dffc9f0804a898bfff8050de4a9a9891547e371",
-    "x05-format": "dc8de9b57fdd76f4f75c599d2348d41475a4ef8e5536fef673b8d0e3e5ce1204"
+    "x05-format": "dc8de9b57fdd76f4f75c599d2348d41475a4ef8e5536fef673b8d0e3e5ce1204",
+    "s30-ai-agent-accesses-health-information-2030": "27f1274aa493b4620e87e439f318420aaf9eb3a868ab23e134e605e7dfdd0dc2",
+    "s31-ai-agent-accesses-health-information-2035": "4b581f7c24fa93b112604a77f51dfa1558b7738a8290247a606c51cf93ecd4d0",
+    "s32-ai-agent-accesses-health-information-2040": "9457c0419bcf2842594f93ed1fddffbbc16eda3c5d8fce3a419fdbbcec5f3887"
   }
 }
