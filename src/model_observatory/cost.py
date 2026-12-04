@@ -1,15 +1,21 @@
 """Approximate cost of a weekly collection run.
 
-Prices live in `data/prices.json`: Doubleword and Venice for open models,
+Prices live in `data/prices.json`: Doubleword, Venice and Mistral for open models,
 OpenRouter for frontier ones. Doubleword publishes one figure per model (input
-rate + output rate), so those are split at an assumed ratio; OpenRouter and Venice
-publish both rates, so those are exact.
+rate + output rate), so those are split at an assumed ratio; OpenRouter, Venice
+and Mistral publish both rates, so those are exact.
 
 First-party providers (OpenAI, Anthropic, Google) have no pricing API, so a
 native `openai/...` entry is priced from the OpenRouter mirror of that vendor's
 published list — which also carries exact `:batch` sibling rates. OpenAI's own
 model ids are dated snapshots (`gpt-5.4-mini-2026-03-17`) while the price list is
 keyed by the undated alias, so the snapshot date is stripped before matching.
+
+Mistral also has no pricing endpoint for a standard key. Its own prices are
+extracted from the catalogue embedded in its public models page, and — when a
+Mistral key is set — every id and alias the API serves is resolved to its billing
+model's published rate. A `mistral` entry is therefore priced from Mistral's list,
+never from a gateway's, and takes Mistral's 50%-off Batch tier.
 """
 
 from __future__ import annotations
@@ -29,9 +35,17 @@ from model_observatory.config import OPENAI_COMPATIBLE_PROVIDER
 PRICES_PATH = Path(__file__).parent / "data" / "prices.json"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/models"
 VENICE_MODELS_URL = "https://api.venice.ai/api/v1/models?type=text"
+#: Mistral publishes no pricing endpoint for a standard API key. Its public
+#: models page embeds the full catalogue (ids, aliases and per-direction USD
+#: prices) as structured data; this is the programmatic source we can use.
+MISTRAL_PRICING_URL = "https://docs.mistral.ai/models"
+#: The served-model list, used to map every id and alias Mistral actually answers
+#: to the published price of its billing model. Present only when a key is set.
+MISTRAL_MODELS_URL = "https://api.mistral.ai/v1/models"
 #: Venice needs an authenticated key; it is read from here and sent only in the
 #: request header, never logged, returned or written to the price file.
 VENICE_API_KEY_ENV = "VENICE_MODEL_OBSERVATORY_API_KEY"
+MISTRAL_API_KEY_ENV = "MISTRAL_MODEL_OBSERVATORY_API_KEY"
 
 #: Fallback when a provider declares no tiers of its own.
 DISCOUNTS = {"standard": 1.0}
@@ -203,8 +217,8 @@ PROVIDERS: tuple[str, ...] = tuple(_RAW["providers"])
 #: parameter; OpenRouter has no equivalent, so a tier must never discount it.
 PROVIDER_TIERS: dict[str, dict[str, float]] = {
     name: {k: float(v) for k, v in (block.get("tiers") or DISCOUNTS).items()}
-    for name, block in _RAW["providers"].items()
-}
+    for name, block in _RAW["providers"].items()}
+
 
 # Native first-party providers expose batch pricing as a standard 50%-off tier (and
 # OpenAI an interactive "flex" tier at the same discount). These are stable billing
@@ -216,6 +230,9 @@ _NATIVE_PROVIDER_TIERS: dict[str, dict[str, float]] = {
     "openai": {"standard": 1.0, "flex": 0.5, "batch": 0.5},
     "anthropic": {"standard": 1.0, "batch": 0.5},
     "google": {"standard": 1.0, "batch": 0.5},
+    # Mistral's Batch API is half list price; regional endpoints (+10%) are not
+    # modelled here because the spec does not select them.
+    "mistral": {"standard": 1.0, "batch": 0.5},
 }
 for _provider, _native_tiers in _NATIVE_PROVIDER_TIERS.items():
     PROVIDER_TIERS.setdefault(_provider, {}).update(_native_tiers)
@@ -228,6 +245,25 @@ _PRICE_MIRROR = "openrouter"
 TIERS: tuple[str, ...] = tuple(
     sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers})
 )
+
+
+def reload_prices() -> None:
+    """Re-read `prices.json` into the module tables after a refresh.
+
+    The tables are built at import time, so a process that rewrites the file must
+    reload them or the next lookup would use the old prices.
+    """
+    global _RAW, PRICES, _INDEX, TIER_PRICES, PRICES_AS_AT, PROVIDERS, PROVIDER_TIERS, TIERS
+    _RAW, PRICES, _INDEX, TIER_PRICES = _load()
+    PRICES_AS_AT = _RAW["as_at"]
+    PROVIDERS = tuple(_RAW["providers"])
+    PROVIDER_TIERS = {
+        name: {k: float(v) for k, v in (block.get("tiers") or DISCOUNTS).items()}
+        for name, block in _RAW["providers"].items()
+    }
+    for provider, native in _NATIVE_PROVIDER_TIERS.items():
+        PROVIDER_TIERS.setdefault(provider, {}).update(native)
+    TIERS = tuple(sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers}))
 
 #: extra_body `service_tier` values -> our tier names. "flex" is Doubleword's async tier.
 _SERVICE_TIER_TO_TIER: dict[str, str] = {"flex": "async", "batch": "batch"}
@@ -343,8 +379,17 @@ def lookup(name: str, provider: str | None = None) -> Price:
 
     if not candidates:
         raise CostError(f"no model matches {name!r}; use --list-models to see what is priced")
-    # The estimate is rough, so an ambiguous name takes the cheapest match rather
-    # than stopping to ask. The resolved label is printed, so the choice is visible.
+    # A name that ends a label is that model's own name, not a prefix of a longer
+    # variant: `glm-5-3` must not resolve to `zai-glm-5-3-flash`.
+    suffix = [
+        key
+        for key in candidates
+        if normalise(PRICES[key].label).endswith(normalise(name))
+    ]
+    if suffix:
+        candidates = suffix
+    # The estimate is rough, so any remaining ambiguity takes the cheapest match
+    # rather than stopping to ask. The resolved label is printed, so it is visible.
     return PRICES[min(candidates, key=lambda k: (effective_total(PRICES[k]), k))]
 
 
@@ -597,12 +642,123 @@ def fetch_venice_prices() -> dict[str, dict[str, float]]:
     return _parse_venice_payload(payload)
 
 
+def fetch_mistral_prices() -> dict[str, dict[str, float]]:
+    """Pull Mistral's published per-model prices (USD per million tokens).
+
+    Mistral exposes no pricing endpoint to a standard key, so this parses the
+    structured catalogue embedded in its public models page. Only text models
+    priced per million tokens are returned: OCR (per page) and audio models (per
+    minute or per character) use different billing units and cannot be compared
+    or estimated as token rates.
+
+    With `MISTRAL_MODEL_OBSERVATORY_API_KEY` set, every id and alias the API
+    actually serves is resolved to its billing model's price, so a spec entry
+    under an alias is priced rather than falling through to another provider.
+    """
+    request = urllib.request.Request(
+        MISTRAL_PRICING_URL, headers={"User-Agent": "model-observatory"}
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        html = response.read().decode("utf-8", errors="replace")
+    published = parse_mistral_pricing(html)
+    key = os.environ.get(MISTRAL_API_KEY_ENV)
+    if not key:
+        return published
+    served = _fetch_mistral_served_models(key)
+    return _map_served_to_published(served, published)
+
+
+def parse_mistral_pricing(html: str) -> dict[str, dict[str, float]]:
+    """Extract `{model_id: {in, out}}` from Mistral's pricing page payload.
+
+    The page is a React Server Components stream: the catalogue appears as
+    escaped JSON objects. Only models whose input and output are both priced
+    per million tokens are kept, and every id and alias of such a model is keyed
+    to the same rates so a spec entry resolves whatever name it uses.
+    """
+    models: dict[str, dict[str, float]] = {}
+    starts = [m.start() for m in re.finditer(r'(?<!\\)\{\\"id\\":\d+,\\"slug\\":\\"', html)]
+    for start in starts:
+        window = html[start : start + 80000]
+        window = window.replace('\\"', '"').replace("\\\\", "\\").replace("\\n", "\n")
+        try:
+            entry, _ = json.JSONDecoder().raw_decode(window)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        pricing = entry.get("pricing") or []
+        if not isinstance(pricing, list):
+            continue
+        rates: dict[str, float] = {}
+        units: set[str] = set()
+        for item in pricing:
+            if not isinstance(item, dict):
+                continue
+            direction = item.get("direction")
+            unit = item.get("unit")
+            price = item.get("priceUsd")
+            if not isinstance(price, (int, float)):
+                continue
+            if direction in ("input", "output"):
+                units.add(str(unit))
+                rates.setdefault(str(direction), float(price))
+        if units != {"/M Tokens"} or set(rates) != {"input", "output"}:
+            continue
+        if rates["input"] <= 0 and rates["output"] <= 0:
+            continue
+        names = list(entry.get("modelIds") or []) + list(entry.get("aliases") or [])
+        if not names:
+            names = [entry.get("slug")]
+        for name in names:
+            if isinstance(name, str) and name:
+                models[name] = {"in": round(rates["input"], 4), "out": round(rates["output"], 4)}
+    return models
+
+
+def _fetch_mistral_served_models(key: str) -> dict[str, list[str]]:
+    """`{served_id: [billing_model_name, id, aliases...]}` from the models API."""
+    request = urllib.request.Request(
+        MISTRAL_MODELS_URL,
+        headers={"Authorization": f"Bearer {key}", "User-Agent": "model-observatory"},
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        payload = json.load(response)
+    out: dict[str, list[str]] = {}
+    for model in payload.get("data") or []:
+        if not isinstance(model, dict) or not isinstance(model.get("id"), str):
+            continue
+        names = [model.get("billing_model_name"), model["id"]]
+        names.extend(model.get("aliases") or [])
+        out[model["id"]] = [name for name in names if isinstance(name, str) and name]
+    return out
+
+
+def _map_served_to_published(
+    served: dict[str, list[str]], published: dict[str, dict[str, float]]
+) -> dict[str, dict[str, float]]:
+    """Price every served id from the published price of its billing model.
+
+    The docs catalogue lists one canonical id per model; the API also answers to
+    aliases. Resolving by `billing_model_name` and then by any alias covers both
+    without guessing from substrings.
+    """
+    out: dict[str, dict[str, float]] = dict(published)
+    for served_id, names in served.items():
+        for name in names:
+            if name in published:
+                out[served_id] = published[name]
+                break
+    return out
+
+
 def refresh_prices(
     doubleword: dict[str, float] | None = None,
     venice: dict[str, dict[str, float]] | None = None,
+    mistral: dict[str, dict[str, float]] | None = None,
 ) -> int:
-    """Re-pull OpenRouter prices into the data file, and write Doubleword/Venice
-    prices passed in. Returns the OpenRouter model count."""
+    """Re-pull OpenRouter prices into the data file, and write Doubleword, Venice
+    and Mistral prices passed in. Returns the OpenRouter model count."""
     raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
     request = urllib.request.Request(OPENROUTER_URL, headers={"User-Agent": "model-observatory"})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
@@ -637,6 +793,17 @@ def refresh_prices(
             "models": {
                 k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
                 for k, v in sorted(venice.items())
+            },
+        }
+    if mistral:
+        raw["providers"]["mistral"] = {
+            "kind": "split",
+            "as_at": today,
+            "source": MISTRAL_PRICING_URL,
+            "tiers": {"standard": 1.0, "batch": 0.5},
+            "models": {
+                k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
+                for k, v in sorted(mistral.items())
             },
         }
     PRICES_PATH.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
@@ -755,8 +922,9 @@ def resolve_spec_model(
     reported under its developer when the cost is broken down by developer.
     """
     priced_by = _priced_by(provider, service)
-    if priced_by != provider and provider not in _NATIVE_PROVIDER_TIERS:
-        maker = label  # a spec entry on a gateway names its own vendor
+    # A spec entry on a gateway names its own vendor; a native provider is its own
+    # maker. Set before any lookup so the first-scope return path has it.
+    maker = label if priced_by != provider and provider not in _NATIVE_PROVIDER_TIERS else None
 
     for scope in (service, provider):
         if scope in PROVIDERS:

@@ -539,3 +539,144 @@ def test_a_plain_model_id_never_resolves_to_its_batch_sibling():
     assert not price.label.endswith(":batch")
     assert priced_as == "google (via openrouter)"
     assert exact_tier_rates(price, "batch", 3.0) == PRICES[key].rates(3.0)
+
+
+def _mistral_page(entries):
+    """A minimal stand-in for docs.mistral.ai/models' escaped RSC payload."""
+    import json as _json
+
+    chunks = []
+    for entry in entries:
+        text = _json.dumps(entry, separators=(",", ":"))
+        chunks.append("self.__next_f.push([1," + _json.dumps(text) + "])")
+    return "<html><script>" + "</script><script>".join(chunks) + "</script></html>"
+
+
+def test_mistral_pricing_parser_reads_ids_aliases_and_units():
+    from model_observatory.cost import parse_mistral_pricing
+
+    html = _mistral_page(
+        [
+            {
+                "id": 1,
+                "slug": "mistral-large-4-0",
+                "modelIds": ["mistral-large-4", "mistral-large-4-0"],
+                "pricing": [
+                    {"direction": "input", "priceUsd": 0.7, "unit": "/M Tokens"},
+                    {"direction": "inputCached", "priceUsd": 0.07, "unit": "/M Tokens"},
+                    {"direction": "output", "priceUsd": 2.1, "unit": "/M Tokens"},
+                ],
+            },
+            {
+                "id": 2,
+                "slug": "codestral-2508",
+                "modelIds": ["codestral-2508", "codestral-latest"],
+                "pricing": [
+                    {"direction": "input", "priceUsd": 0.3, "unit": "/M Tokens"},
+                    {"direction": "output", "priceUsd": 0.9, "unit": "/M Tokens"},
+                ],
+            },
+            {
+                # Non-token units must be dropped: they cannot be costed per token.
+                "id": 3,
+                "slug": "mistral-ocr-4-1",
+                "modelIds": ["mistral-ocr-4-1"],
+                "pricing": [{"direction": "input", "priceUsd": 4.0, "unit": "/1000 Pages"}],
+            },
+            {
+                "id": 4,
+                "slug": "voxtral-mini-tts-3-0",
+                "modelIds": ["voxtral-mini-tts-3-0"],
+                "pricing": [{"direction": "input", "priceUsd": 13.0, "unit": "/M Chars"}],
+            },
+            {
+                # An input-only embedding model is not a chat model price.
+                "id": 5,
+                "slug": "mistral-embed-23-12",
+                "modelIds": ["mistral-embed"],
+                "pricing": [{"direction": "input", "priceUsd": 0.1, "unit": "/M Tokens"}],
+            },
+        ]
+    )
+    assert parse_mistral_pricing(html) == {
+        "mistral-large-4": {"in": 0.7, "out": 2.1},
+        "mistral-large-4-0": {"in": 0.7, "out": 2.1},
+        "codestral-2508": {"in": 0.3, "out": 0.9},
+        "codestral-latest": {"in": 0.3, "out": 0.9},
+    }
+
+
+def test_mistral_is_a_priced_provider_resolved_by_service():
+    from model_observatory.cost import PROVIDERS, resolve_spec_model, serving_provider
+
+    assert "mistral" in PROVIDERS
+    mistral_models = [k.split(":", 1)[1] for k in PRICES if k.startswith("mistral:")]
+    assert mistral_models  # the data carries Mistral's own published prices
+    price, priced_as = resolve_spec_model("mistral", "mistral", "mistral-large-4-0")
+    assert priced_as == "mistral" and price.provider == "mistral"
+    assert price.maker == "mistral"
+    assert not price.is_split_assumed
+    # Mistral Batch is 50% of list; a spec with no batch flag is standard.
+    assert discount_for(serving_provider("mistral", "mistral"), "batch") == 0.5
+    assert tier_for_params({}) == "standard"
+
+
+def test_mistral_prices_are_mistrals_own_not_openrouters():
+    # The service scope must resolve from Mistral's list, and report it as the
+    # source even where a gateway happens to carry the same model.
+    from model_observatory.cost import resolve_spec_model
+
+    price, priced_as = resolve_spec_model("mistral", "mistral", "mistral-large-2512")
+    assert priced_as == "mistral" and price.provider == "mistral"
+    assert price.rates(3.0) == pytest.approx((0.5, 1.5))
+
+
+def test_mistral_gateway_model_still_uses_mistral_price_list():
+    # Z.ai models are hosted by Mistral too; they are priced in Mistral's list.
+    from model_observatory.cost import resolve_spec_model
+
+    price, priced_as = resolve_spec_model("mistral", "mistral", "zai-glm-5-3")
+    assert priced_as == "mistral" and price.provider == "mistral"
+    assert price.rates(3.0) == pytest.approx((1.4, 4.4))
+
+
+def test_served_aliases_are_priced_from_the_billing_model():
+    from model_observatory.cost import _map_served_to_published
+
+    published = {"mistral-large-4-0": {"in": 0.7, "out": 2.1}}
+    served = {
+        "mistral-large-latest": ["mistral-large-4-0", "mistral-large-latest"],
+        "mistral-medium-3.5": ["mistral-large-4-0", "mistral-medium-3.5"],
+        "unpriced-model": ["unpriced-model"],
+    }
+    prices = _map_served_to_published(served, published)
+    assert prices["mistral-large-latest"] == {"in": 0.7, "out": 2.1}
+    assert prices["mistral-medium-3.5"] == {"in": 0.7, "out": 2.1}
+    assert "unpriced-model" not in prices
+
+
+def test_refresh_alone_does_not_require_samples(monkeypatch, tmp_path):
+    # Regression: `cost --refresh` wrote the file, then fell through to the
+    # estimate path and failed with "--samples is required".
+    import json
+
+    from model_observatory import cli
+    from model_observatory import cost as cost_module
+
+    monkeypatch.setattr(cost_module, "PRICES_PATH", tmp_path / "prices.json")
+    (tmp_path / "prices.json").write_text(
+        json.dumps(
+            {
+                "as_at": "2026-01-01",
+                "providers": {
+                    "openrouter": {"kind": "split", "models": {}},
+                    "mistral": {"kind": "split", "models": {"m": {"in": 1.0, "out": 2.0}}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli, "fetch_mistral_prices", lambda: {"m": {"in": 1.0, "out": 2.0}})
+    monkeypatch.setattr(cli, "refresh_prices", lambda **_: 0)
+    monkeypatch.delenv(cost_module.VENICE_API_KEY_ENV, raising=False)
+    assert cli.main(["cost", "--refresh"]) == 0

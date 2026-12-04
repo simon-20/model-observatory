@@ -33,12 +33,14 @@ from model_observatory.cost import (
     CostError,
     estimate,
     estimate_spec,
+    fetch_mistral_prices,
     fetch_venice_prices,
     format_estimate,
     format_price_table,
     format_sensitivity,
     format_spec_estimate,
     refresh_prices,
+    reload_prices,
     sensitivity,
 )
 from model_observatory.export import export_logs
@@ -239,7 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     cost.add_argument(
         "--refresh",
         action="store_true",
-        help="re-pull OpenRouter (and Venice, if its key is set) prices first",
+        help="re-pull OpenRouter, Mistral (and Venice, if its key is set) prices first",
     )
 
     return parser
@@ -281,11 +283,27 @@ def main(argv: list[str] | None = None) -> int:
 def _cost(args: argparse.Namespace) -> int:
     if args.refresh:
         venice = fetch_venice_prices() if os.environ.get(VENICE_API_KEY_ENV) else None
-        count = refresh_prices(venice=venice)
+        mistral = fetch_mistral_prices()
+        count = refresh_prices(venice=venice, mistral=mistral)
+        reload_prices()
         message = f"refreshed {count} OpenRouter price(s)"
         if venice:
             message += f" and {len(venice)} Venice price(s)"
+        if mistral:
+            message += f" and {len(mistral)} Mistral model id(s)"
         print(message, file=sys.stderr)
+        # A refresh on its own is a complete action: there is nothing to price, so
+        # do not fall through to the estimate path (which needs --samples).
+        if not (
+            args.list_models
+            or args.spec is not None
+            or args.model
+            or args.models is not None
+            or args.questions is not None
+            or args.bank is not None
+            or args.catalog is not None
+        ):
+            return 0
     if args.list_models:
         print(format_price_table(provider=args.provider, contains=args.match))
         return 0
