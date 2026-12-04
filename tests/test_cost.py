@@ -678,5 +678,91 @@ def test_refresh_alone_does_not_require_samples(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(cli, "fetch_mistral_prices", lambda: {"m": {"in": 1.0, "out": 2.0}})
     monkeypatch.setattr(cli, "refresh_prices", lambda **_: 0)
+    # The real reload would repoint the module's tables at the temporary file and
+    # leak into later tests; the write path is what this test covers.
+    monkeypatch.setattr(cli, "reload_prices", lambda: None)
     monkeypatch.delenv(cost_module.VENICE_API_KEY_ENV, raising=False)
     assert cli.main(["cost", "--refresh"]) == 0
+
+
+def test_excluded_provider_is_shown_but_outside_the_spec_totals(tmp_path):
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    path = _spec(
+        tmp_path,
+        [
+            {
+                "label": "paid",
+                "provider": "openai-api",
+                "service": "doubleword",
+                "model": "zai-org/GLM-5.3-Flash",
+            },
+            {
+                "label": "credits",
+                "provider": "mistral",
+                "service": "mistral",
+                "model": "mistral-large-4-0",
+            },
+        ],
+    )
+    spec = load_spec(path)
+    bank = load_bank(tmp_path / "bank.jsonc")
+
+    plain = estimate_spec(spec, bank)
+    excluded = estimate_spec(spec, bank, exclude_providers=("mistral",))
+
+    # Nothing about the per-model figures changes; only the totals do.
+    assert {m.label: m.usd_per_week for m in plain.models} == {
+        m.label: m.usd_per_week for m in excluded.models
+    }
+    credit_cost = next(m.usd_per_week for m in excluded.models if m.label == "credits")
+    assert credit_cost > 0
+    assert excluded.usd_per_week == pytest.approx(plain.usd_per_week - credit_cost)
+    assert excluded.excluded_usd_per_week == pytest.approx(credit_cost)
+    assert excluded.all_usd_per_week == pytest.approx(plain.usd_per_week)
+    assert {m.label for m in excluded.billable_models} == {"paid"}
+    assert {m.label for m in excluded.excluded_models} == {"credits"}
+    # The developer breakdown follows the billable set.
+    assert all(name != "mistral" for name, *_ in excluded.by_developer())
+    assert any(name == "mistral" for name, *_ in plain.by_developer())
+
+
+def test_gateway_service_is_the_excludable_provider(tmp_path):
+    # An openai-api entry on the doubleword gateway bills Doubleword, so that is
+    # the name --exclude-provider must accept.
+    from model_observatory.config import load_spec
+    from model_observatory.cost import estimate_spec
+    from model_observatory.questions import load_bank
+
+    path = _spec(
+        tmp_path,
+        [
+            {
+                "label": "dw",
+                "provider": "openai-api",
+                "service": "doubleword",
+                "model": "zai-org/GLM-5.3-Flash",
+            }
+        ],
+    )
+    est = estimate_spec(
+        load_spec(path), load_bank(tmp_path / "bank.jsonc"), exclude_providers=("doubleword",)
+    )
+    assert est.usd_per_week == 0
+    assert est.excluded_models and est.excluded_models[0].provider == "doubleword"
+
+
+def test_generic_estimate_excludes_a_provider():
+    plain = estimate(questions=1, conditions=1, samples=1, models=["doubleword:GLM 5.3 Flash"])
+    excluded = estimate(
+        questions=1,
+        conditions=1,
+        samples=1,
+        models=["doubleword:GLM 5.3 Flash"],
+        exclude_providers=("doubleword",),
+    )
+    assert excluded.usd_per_week == 0
+    assert excluded.excluded_usd_per_week == pytest.approx(plain.usd_per_week)
+    assert excluded.all_usd_per_week == pytest.approx(plain.usd_per_week)

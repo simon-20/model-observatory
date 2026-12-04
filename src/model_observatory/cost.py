@@ -417,10 +417,27 @@ class CostEstimate:
     usd_per_week: float
     tier: str
     per_model: tuple[ModelCost, ...]
+    excluded: frozenset[str] = frozenset()
 
     @property
     def models(self) -> int:
         return len(self.per_model)
+
+    @property
+    def billable_models(self) -> tuple[ModelCost, ...]:
+        return tuple(m for m in self.per_model if m.provider not in self.excluded)
+
+    @property
+    def excluded_models(self) -> tuple[ModelCost, ...]:
+        return tuple(m for m in self.per_model if m.provider in self.excluded)
+
+    @property
+    def excluded_usd_per_week(self) -> float:
+        return sum(m.usd_per_week for m in self.excluded_models)
+
+    @property
+    def all_usd_per_week(self) -> float:
+        return self.usd_per_week + self.excluded_usd_per_week
 
     @property
     def usd_per_month(self) -> float:
@@ -461,12 +478,17 @@ def estimate(
     price_ratio: float = DEFAULT_PRICE_RATIO,
     tier: str = "standard",
     meta: int = 1,
+    exclude_providers: tuple[str, ...] = (),
 ) -> CostEstimate:
     """Cost of one weekly run.
 
     Either name the models, or give `model_count` with a `total_price` applied to
     each. The tier discount is skipped for models already priced as `:batch`.
+
+    `exclude_providers` names price-list providers (a model resolved to that
+    provider) whose cost is shown but kept out of the totals.
     """
+    excluded = frozenset(exclude_providers)
     if cells is None:
         if questions is None:
             raise CostError("give either cells (from a bank) or questions")
@@ -515,6 +537,7 @@ def estimate(
             )
         )
 
+    billable = [m for m in per_model if m.provider not in excluded]
     return CostEstimate(
         cells=cells,
         questions=questions,
@@ -524,9 +547,10 @@ def estimate(
         calls=per * len(per_model),
         input_tokens=in_tokens * len(per_model),
         output_tokens=out_tokens * len(per_model),
-        usd_per_week=sum(m.usd_per_week for m in per_model),
+        usd_per_week=sum(m.usd_per_week for m in billable),
         tier=tier,
         per_model=tuple(per_model),
+        excluded=excluded,
     )
 
 
@@ -548,9 +572,11 @@ def format_estimate(est: CostEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_G
     for m in sorted(est.per_model, key=lambda x: -x.usd_per_week):
         flag = "*" if m.split_assumed else " "
         applied = "" if m.discount == 1.0 else f"  -{(1 - m.discount) * 100:.0f}%"
+        marker = "  [excluded]" if m.provider in est.excluded else ""
         lines.append(
             f"  {m.label:<{width}} {flag} {m.provider:<11}"
-            f" ${m.price_in:>7.2f}/${m.price_out:>7.2f}   ${m.usd_per_week:>9,.2f}/week{applied}"
+            f" ${m.price_in:>7.2f}/${m.price_out:>7.2f}   ${m.usd_per_week:>9,.2f}/week"
+            f"{applied}{marker}"
         )
     lines += [
         "",
@@ -562,6 +588,14 @@ def format_estimate(est: CostEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_G
         "",
         f"Prices as at {PRICES_AS_AT}. Refresh with --refresh.",
     ]
+    if est.excluded_models:
+        paid = ", ".join(sorted(est.excluded))
+        lines += [
+            "",
+            f"excluded from the totals above ({paid}):",
+            f"  per week       ${est.excluded_usd_per_week:,.2f}",
+            f"  all providers  ${est.all_usd_per_week:,.2f}/week",
+        ]
     if est.any_split_assumed:
         lines.append(
             "* published as one input+output total, split at "
@@ -824,6 +858,12 @@ class SpecModelCost:
     #: The developer to report the cost under, which is not the vendor that sold
     #: it when a gateway (OpenRouter, Venice) hosts another vendor's model.
     developer: str | None = None
+    #: Whose account pays for it, as named by the spec entry's provider (or its
+    #: `service` for the generic gateway). Used by `exclude_providers`.
+    provider: str | None = None
+
+    def is_excluded(self, providers: frozenset[str] | None) -> bool:
+        return bool(providers) and (self.provider or "") in providers
 
 
 @dataclass(frozen=True, slots=True)
@@ -831,14 +871,38 @@ class SpecEstimate:
     cells: int
     models: tuple[SpecModelCost, ...]
     tier: str
+    #: Providers whose costs are reported separately and excluded from the totals
+    #: (for example a provider covered by prepaid credits).
+    excluded: frozenset[str] = frozenset()
+
+    @property
+    def billable_models(self) -> tuple[SpecModelCost, ...]:
+        """Models whose cost counts toward the totals."""
+        return tuple(m for m in self.models if not m.is_excluded(self.excluded))
+
+    @property
+    def excluded_models(self) -> tuple[SpecModelCost, ...]:
+        return tuple(m for m in self.models if m.is_excluded(self.excluded))
 
     @property
     def calls(self) -> int:
-        return sum(m.calls for m in self.models)
+        return sum(m.calls for m in self.billable_models)
 
     @property
     def usd_per_week(self) -> float:
-        return sum(m.usd_per_week for m in self.models)
+        return sum(m.usd_per_week for m in self.billable_models)
+
+    @property
+    def excluded_usd_per_week(self) -> float:
+        return sum(m.usd_per_week for m in self.excluded_models)
+
+    @property
+    def excluded_usd_per_month(self) -> float:
+        return self.excluded_usd_per_week * WEEKS_PER_MONTH
+
+    @property
+    def all_usd_per_week(self) -> float:
+        return self.usd_per_week + self.excluded_usd_per_week
 
     @property
     def usd_per_month(self) -> float:
@@ -859,7 +923,7 @@ class SpecEstimate:
         DeepSeek and a Venice-hosted Gemini model to Google.
         """
         totals: dict[str, tuple[int, float]] = {}
-        for m in self.models:
+        for m in self.billable_models:
             name = m.developer or "unknown"
             count, usd = totals.get(name, (0, 0.0))
             totals[name] = (count + 1, usd + m.usd_per_week)
@@ -952,12 +1016,19 @@ def estimate_spec(
     output_tokens: int = DEFAULT_OUTPUT_TOKENS,
     price_ratio: float = DEFAULT_PRICE_RATIO,
     tier: str = "standard",
+    exclude_providers: tuple[str, ...] = (),
 ) -> SpecEstimate:
     """Cost a run specification: its selected cells, models and per-model sample counts.
 
     `bank` may be a legacy `QuestionBank`, a `QuestionCatalog`, or a runner
     `Selection`; only its `cells(conditions)` count is used.
+
+    `exclude_providers` names providers whose models are costed and shown but left
+    out of the weekly/monthly/yearly totals and the developer breakdown. A model is
+    matched on the provider that pays for it: the spec entry's own `provider`, or
+    its `service` for the generic `openai-api` gateway.
     """
+    excluded = frozenset(exclude_providers)
     cells = len(bank.cells(spec.conditions))
     out: list[SpecModelCost] = []
     for model in spec.models:
@@ -974,6 +1045,7 @@ def estimate_spec(
                     None,
                     "hand-collected, no API cost",
                     developer=model.label,
+                    provider=model.provider,
                 )
             )
             continue
@@ -992,6 +1064,7 @@ def estimate_spec(
                     None,
                     str(exc),
                     developer=model.label,
+                    provider=serving_provider(model.provider, model.service),
                 )
             )
             continue
@@ -1029,9 +1102,10 @@ def estimate_spec(
                 # the vendor slug of whichever price list (openrouter, venice) sold
                 # it, which is only a stand-in when the entry names none.
                 developer=model.label if gateway else price.maker,
+                provider=serving_provider(model.provider, model.service),
             )
         )
-    return SpecEstimate(cells=cells, models=tuple(out), tier=tier)
+    return SpecEstimate(cells=cells, models=tuple(out), tier=tier, excluded=excluded)
 
 
 def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> str:
@@ -1040,9 +1114,10 @@ def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_
     for m in est.models:
         tier_note = m.tier if m.tier_exact else f"{m.tier} (~avg)"
         detail = m.note or f"priced as {m.priced_as}, tier {tier_note}"
+        marker = "  [excluded]" if m.is_excluded(est.excluded) else ""
         lines.append(
             f"  {m.label:<{width}}  {m.samples:>3} sample(s)  {m.calls:>7,} call(s)"
-            f"  ${m.usd_per_week:>8,.2f}/week   {detail}"
+            f"  ${m.usd_per_week:>8,.2f}/week   {detail}{marker}"
         )
     lines += [
         "",
@@ -1052,6 +1127,16 @@ def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_
         f"per year       ${est.usd_per_year:,.2f}",
         f"Prices as at {PRICES_AS_AT}.",
     ]
+    if est.excluded_models:
+        paid = ", ".join(sorted({m.provider or "unknown" for m in est.excluded_models}))
+        lines += [
+            "",
+            f"excluded from the totals above ({paid}):",
+            f"  per week       ${est.excluded_usd_per_week:,.2f}"
+            f"  ({sum(m.calls for m in est.excluded_models):,} call(s))",
+            f"  per month      ${est.excluded_usd_per_month:,.2f}",
+            f"  all providers  ${est.all_usd_per_week:,.2f}/week",
+        ]
     lines += est.format_by_developer()
     return "\n".join(lines)
 

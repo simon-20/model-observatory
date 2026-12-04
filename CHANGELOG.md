@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Removed, Security.
 
+## [0.1.4] - 2026-12-04
+
+### Added
+
+- `cost --exclude-provider PROVIDER` (repeatable): cost the named providers'
+  models and show them separately, excluding their spend from the weekly,
+  monthly, yearly and by-developer totals (for prepaid-credit budgeting).
+- Mistral-native pricing in the experiment coster, extracted from Mistral's
+  published catalogue and resolved through its served model list.
+
+### Changed
+
+- Refactored question bank model to use an immutable question catalogue
+  containing all questions ever asked, with the run spec now carrying which
+  questions were asked in that run.
+
 ## [0.1.3] - 2026-11-29
 
 ### Changed

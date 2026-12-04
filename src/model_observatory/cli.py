@@ -8,6 +8,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from model_observatory.catalog import (
     CatalogError,
@@ -235,6 +236,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--provider", choices=sorted(PROVIDERS), default=None, help="disambiguate model names"
     )
     cost.add_argument("--fx", type=float, default=DEFAULT_USD_PER_GBP, help="USD per GBP")
+    cost.add_argument(
+        "--exclude-provider",
+        action="append",
+        default=None,
+        metavar="PROVIDER",
+        help="report this provider's cost separately, outside the weekly/monthly "
+        "totals (repeatable; e.g. a provider covered by prepaid credits)",
+    )
     cost.add_argument("--grid", action="store_true", help="also show a sensitivity grid")
     cost.add_argument("--list-models", action="store_true", help="print the price table and exit")
     cost.add_argument("--match", default=None, help="filter --list-models by substring")
@@ -317,6 +326,7 @@ def _cost(args: argparse.Namespace) -> int:
             output_tokens=args.output_tokens,
             price_ratio=args.price_ratio,
             tier=args.tier,
+            exclude_providers=tuple(args.exclude_provider or ()),
         )
         print(format_spec_estimate(est, usd_per_gbp=args.fx))
         return 0
@@ -350,7 +360,7 @@ def _cost(args: argparse.Namespace) -> int:
     elif args.questions is None:
         raise CostError("give --questions, or --bank/--catalog to count cells exactly")
 
-    shared = dict(
+    shared: dict[str, Any] = dict(
         models=args.model,
         model_count=args.models,
         total_price=args.price_total,
@@ -360,6 +370,7 @@ def _cost(args: argparse.Namespace) -> int:
         price_ratio=args.price_ratio,
         tier=args.tier,
         provider=args.provider,
+        exclude_providers=tuple(args.exclude_provider or ()),
     )
     est = estimate(
         questions=None if cells else args.questions, cells=cells, samples=args.samples, **shared
