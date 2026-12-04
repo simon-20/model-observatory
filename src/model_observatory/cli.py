@@ -184,6 +184,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="analyse logs already in --log-dir instead of calling any API",
     )
+    para.add_argument(
+        "--reprint",
+        type=int,
+        default=None,
+        metavar="N",
+        help="reprint the report from the newest N log files in --log-dir without "
+        "calling any API",
+    )
 
     cost = subparsers.add_parser(
         "cost", help="approximate the cost of a weekly run (catalog or legacy bank)"
@@ -408,8 +416,24 @@ def _cost(args: argparse.Namespace) -> int:
 def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     from inspect_ai import eval as inspect_eval
 
+    candidates = [m for m in spec.models if not m.is_manual]
+    if args.reprint is not None:
+        if args.reprint < 1:
+            raise ValueError("--reprint needs a positive number of log files")
+        if args.model or args.question:
+            print(
+                "note: --reprint ignores --model/--question; it reports the "
+                "selected log files as they are",
+                file=sys.stderr,
+            )
+        all_observations, _ = export_logs(args.log_dir, newest=args.reprint)
+        if not all_observations:
+            print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
+            return 1
+        print(format_report(analyse(all_observations)))
+        return 0
+
     if not args.analyse_only:
-        candidates = [m for m in spec.models if not m.is_manual]
         if args.model:
             wanted = set(args.model)
             candidates = [
@@ -458,21 +482,27 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
                 tags=["observatory", "kind:paraphrase"],
             )
 
-    all_observations, _ = export_logs(args.log_dir)
+    # One invocation wrote one log per selected model (or one for the default
+    # model). They are the newest files in the directory, so read exactly that many
+    # and keep the models in one report. The script is the only writer: a
+    # concurrent paraphrase run in the same directory is not supported.
+    models_run = len(candidates) if not args.analyse_only else 0
+    all_observations, _ = export_logs(args.log_dir, newest=models_run or None)
     observations = latest_paraphrase_run(all_observations)
     if not observations:
         print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
         return 1
-    sample = observations[0]
-    runs = len({o.run_id for o in all_observations if o.kind == "paraphrase"})
-    if runs > 1:
-        print(
-            f"{args.log_dir} holds {runs} paraphrase runs; analysing the newest only "
-            f"(run {sample.run_id}, model {sample.model_label}, "
-            f"bank {(sample.bank_sha256 or '?')[:12]}). Clear the dir or use a fresh "
-            "--log-dir to avoid mixing runs.",
-            file=sys.stderr,
-        )
+    if args.analyse_only:
+        runs = len({o.run_id for o in all_observations if o.kind == "paraphrase"})
+        if runs > 1:
+            sample = observations[0]
+            print(
+                f"{args.log_dir} holds {runs} paraphrase runs; analysing the newest only "
+                f"(run {sample.run_id}, model {sample.model_label}, "
+                f"bank {(sample.bank_sha256 or '?')[:12]}). Clear the dir or use a fresh "
+                "--log-dir to avoid mixing runs.",
+                file=sys.stderr,
+            )
     print(format_report(analyse(observations)))
     return 0
 

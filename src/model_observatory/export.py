@@ -59,7 +59,7 @@ class ExportSummary:
 
 
 def export_logs(
-    log_dir: Path, *, legacy_map: Any = None
+    log_dir: Path, *, legacy_map: Any = None, newest: int | None = None
 ) -> tuple[list[Observation], ExportSummary]:
     """Read every log under `log_dir` and flatten it.
 
@@ -67,8 +67,14 @@ def export_logs(
     finish successfully, or that is missing or duplicating a sample listed in its
     own dataset header, makes the export incomplete. The caller must not treat
     the resulting records as a complete run.
+
+    `newest` limits the read to the N most recently written log files, newest
+    first. Useful when one command writes one file per model and all of them
+    together are the intended result.
     """
     infos = list_eval_logs(str(log_dir), recursive=True)
+    if newest is not None:
+        infos = infos[:newest]
     observations: list[Observation] = []
     errors = 0
     missing_raw = 0
@@ -216,7 +222,9 @@ def _observation(
         run_id=run_id,
         eval_id=eval_id,
         sample_uuid=sample.uuid,
-        model_label=str(meta.get("model_label") or model_string),
+        model_label=str(
+            meta.get("model_label") or run_metadata.get("model_label") or model_string
+        ),
         model_string=model_string,
         provider_model_version=_provider_model_version(output, call_response),
         provider_route=_str_or_none((call_response or {}).get("provider")),

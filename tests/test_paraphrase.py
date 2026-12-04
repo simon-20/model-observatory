@@ -288,3 +288,87 @@ def test_report_is_split_per_model():
     assert "2 question(s) checked" in report  # gemini
     assert "1 question(s) checked" in report  # claude
     assert report.index("model: claude") < report.index("model: gemini")
+
+
+def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
+    import time
+
+    from model_observatory.export import export_logs
+
+    logs = tmp_path / "logs"
+    for label in ("first", "second", "third"):
+        inspect_eval(
+            paraphrase_check(
+                bank_path=str(_write_bank(tmp_path)), samples=1
+            ),
+            model=[get_model("mockllm/model")],
+            log_dir=str(logs),
+            log_model_api=True,
+            metadata={"kind": "paraphrase", "model_label": label},
+            fail_on_error=False,
+        )
+        time.sleep(0.01)  # distinct mtimes for deterministic newest-first order
+
+    observations, summary = export_logs(logs, newest=2)
+    assert summary.logs == 2
+    assert len(observations) == 8  # 2 questions x 2 wordings x 1 sample, per model
+    # Two most recent runs, not the first: each run has one model label in its
+    # metadata, and the first run is absent.
+    first_run = min(
+        (o for o in export_logs(logs)[0]), key=lambda o: o.datetime
+    ).run_id
+    assert first_run not in {o.run_id for o in observations}
+
+    everything, summary = export_logs(logs)
+    assert summary.logs == 3
+    assert first_run in {o.run_id for o in everything}
+
+
+def _write_bank(tmp_path):
+    bank_path = tmp_path / "bank.jsonc"
+    if not bank_path.exists():
+        bank_path.write_text(json.dumps(BANK), encoding="utf-8")
+    return bank_path
+
+
+def test_reprint_reads_the_newest_n_logs_without_calling_a_model(tmp_path, capsys):
+    from model_observatory.cli import main
+
+    logs = tmp_path / "logs"
+    for label in ("a", "b"):
+        spec_path = tmp_path / "bank-spec.jsonc"
+        spec_path.write_text(
+            json.dumps(
+                {
+                    "run_label": label,
+                    "questions": str(_write_bank(tmp_path)),
+                    "samples": 1,
+                    "models": [
+                        {"label": label, "provider": "mockllm", "model": "model"}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert main(["paraphrase-check", str(spec_path), "--log-dir", str(logs)]) == 0
+
+    spec = tmp_path / "spec.jsonc"
+    spec.write_text(
+        json.dumps(
+            {
+                "run_label": "reprint",
+                "questions": str(_write_bank(tmp_path)),
+                "samples": 1,
+                "models": [{"label": "m", "provider": "mockllm", "model": "model"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["paraphrase-check", str(spec), "--reprint", "2", "--log-dir", str(logs)]) == 0
+    out = capsys.readouterr()
+    # Two files' models appear as separate headers, using the labels from the
+    # run metadata that each eval recorded.
+    assert "model: a" in out.out and "model: b" in out.out
+
+    assert main(["paraphrase-check", str(spec), "--reprint", "0", "--log-dir", str(logs)]) == 2
+    assert "positive number" in capsys.readouterr().err

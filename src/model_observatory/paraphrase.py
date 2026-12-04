@@ -488,16 +488,18 @@ def format_report(results: list[QuestionVariance]) -> str:
             f"{len(sensitive)} wording-sensitive (should be dropped); "
             f"{len(negligible)} flagged by ratio but below the effect floor (negligible)",
             "",
-            f"{'question':<42} {'format':<14} {'between':>8} {'within':>8} {'ratio':>7} "
-            f"{'gap':>8} {'mean':>10}  verdict",
-            "-" * 110,
+            f"{'question':<44} {'format':<12} {'between':>16} {'within':>13} "
+            f"{'ratio':>9} {'gap':>10} {'mean':>12}  verdict",
+            f"{'':<44} {'':<12} {'paraphrases':>16} {'samples':>13} "
+            f"{'':>9} {'':>10} {'':>12}",
+            "-" * 130,
         ]
         for result in model_results:
             ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
             lines.append(
-                f"{result.question_id:<42} {str(result.answer_format):<14} "
-                f"{num(result.between_sd):>8} {num(result.within_sd):>8} {ratio:>7} "
-                f"{num(result.gap):>8} {num(result.grand_mean):>10}  {result.verdict}"
+                f"{result.question_id:<44} {str(result.answer_format):<12} "
+                f"{num(result.between_sd):>16} {num(result.within_sd):>13} {ratio:>9} "
+                f"{num(result.gap):>10} {num(result.grand_mean):>12}  {result.verdict}"
             )
         lines.append("")
     lines += [
