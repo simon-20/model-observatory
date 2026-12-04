@@ -166,8 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         action="append",
         default=None,
-        help="model label from the spec to use (repeatable; default: the first "
-        "automated model)",
+        help="label (or model id) from the spec to use (repeatable; default: the "
+        "first automated model)",
     )
     para.add_argument(
         "--question",
@@ -412,11 +412,19 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
         candidates = [m for m in spec.models if not m.is_manual]
         if args.model:
             wanted = set(args.model)
-            candidates = [m for m in candidates if m.label in wanted]
-            missing = wanted - {m.label for m in spec.models}
+            candidates = [
+                m
+                for m in candidates
+                if wanted.intersection((m.label, m.model, m.model_string))
+            ]
+            missing = wanted - {
+                name
+                for m in spec.models
+                for name in (m.label, m.model, m.model_string)
+            }
             if missing:
                 raise ValueError(
-                    f"no model(s) in the spec with label: {', '.join(sorted(missing))}"
+                    f"no model(s) in the spec with label or id: {', '.join(sorted(missing))}"
                 )
         if not candidates:
             raise ValueError("no automated model in the spec to run the check against")

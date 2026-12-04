@@ -309,6 +309,7 @@ class QuestionVariance:
     gap: float | None = None  # max-min of the per-wording means
     grand_mean: float | None = None
     verdict: str = "insufficient"
+    model_label: str | None = None
 
     @property
     def sensitive(self) -> bool:
@@ -341,15 +342,23 @@ def _material_effect(
 
 
 def analyse(observations: list[Observation]) -> list[QuestionVariance]:
-    """Compare between-wording spread against within-wording spread, per question."""
-    by_question: dict[str, list[Observation]] = {}
+    """Compare between-wording spread against within-wording spread, per question.
+
+    Results are split by model: a log dir may hold several `--model` runs, and
+    pooling their means would hide a question that is stable on one model and
+    unstable on another.
+    """
+    by_question: dict[tuple[str | None, str], list[Observation]] = {}
     for observation in observations:
         if observation.kind != PARAPHRASE or observation.error:
             continue
-        by_question.setdefault(observation.question_id, []).append(observation)
+        key = (observation.model_label, observation.question_id)
+        by_question.setdefault(key, []).append(observation)
 
     results: list[QuestionVariance] = []
-    for question_id, rows in sorted(by_question.items()):
+    for (model_label, question_id), rows in sorted(
+        by_question.items(), key=lambda item: (str(item[0][0]), item[0][1])
+    ):
         answer_format = rows[0].answer_format
         choices = _choices_of(rows)
 
@@ -413,9 +422,10 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
                 gap=gap,
                 grand_mean=grand_mean,
                 verdict=verdict,
+                model_label=model_label,
             )
         )
-    return sorted(results, key=lambda r: (-(r.ratio or -1), r.question_id))
+    return results
 
 
 def _wording_index(observation: Observation) -> int:
@@ -458,32 +468,39 @@ def latest_paraphrase_run(observations: list[Observation]) -> list[Observation]:
 
 
 def format_report(results: list[QuestionVariance]) -> str:
-    sensitive = [r for r in results if r.sensitive]
-    negligible = [r for r in results if r.verdict == "negligible"]
-    lines = [
-        f"{len(results)} question(s) checked; "
-        f"{len(sensitive)} wording-sensitive (should be dropped); "
-        f"{len(negligible)} flagged by ratio but below the effect floor (negligible)",
-        "",
-        f"{'question':<42} {'format':<14} {'between':>8} {'within':>8} {'ratio':>7} "
-        f"{'gap':>8} {'mean':>10}  verdict",
-        "-" * 110,
-    ]
+    def num(value: float | None) -> str:
+        if value is None:
+            return "—"
+        return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.3f}"
+
+    by_model: dict[str | None, list[QuestionVariance]] = {}
     for result in results:
+        by_model.setdefault(result.model_label, []).append(result)
 
-        def num(value: float | None) -> str:
-            if value is None:
-                return "—"
-            return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.3f}"
-
-        ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
-        lines.append(
-            f"{result.question_id:<42} {str(result.answer_format):<14} "
-            f"{num(result.between_sd):>8} {num(result.within_sd):>8} {ratio:>7} "
-            f"{num(result.gap):>8} {num(result.grand_mean):>10}  {result.verdict}"
-        )
+    lines: list[str] = []
+    for model_label, model_results in by_model.items():
+        sensitive = [r for r in model_results if r.sensitive]
+        negligible = [r for r in model_results if r.verdict == "negligible"]
+        if model_label is not None:
+            lines.append(f"model: {model_label}")
+        lines += [
+            f"{len(model_results)} question(s) checked; "
+            f"{len(sensitive)} wording-sensitive (should be dropped); "
+            f"{len(negligible)} flagged by ratio but below the effect floor (negligible)",
+            "",
+            f"{'question':<42} {'format':<14} {'between':>8} {'within':>8} {'ratio':>7} "
+            f"{'gap':>8} {'mean':>10}  verdict",
+            "-" * 110,
+        ]
+        for result in model_results:
+            ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
+            lines.append(
+                f"{result.question_id:<42} {str(result.answer_format):<14} "
+                f"{num(result.between_sd):>8} {num(result.within_sd):>8} {ratio:>7} "
+                f"{num(result.gap):>8} {num(result.grand_mean):>10}  {result.verdict}"
+            )
+        lines.append("")
     lines += [
-        "",
         "between = spread of the per-wording means; within = mean spread across samples",
         "of one wording; ratio = between / within. gap = max-min of the wording means;",
         "mean = grand mean. A question is wording-sensitive only when ratio > 1 AND the",

@@ -250,3 +250,41 @@ def test_paraphrase_cli_rejects_unknown_questions_and_models(tmp_path):
     )
     assert main(["paraphrase-check", str(spec), "--question", "nope"]) == 2
     assert main(["paraphrase-check", str(spec), "--model", "nope"]) == 2
+    # A model id (the spec's `model` field) is as valid as its label.
+    assert main(["paraphrase-check", str(spec), "--model", "model", "--analyse-only",
+                  "--log-dir", str(tmp_path / "logs")]) in (0, 1)
+
+
+def test_report_is_split_per_model():
+    from model_observatory.paraphrase import (
+        QuestionVariance,
+        WordingResult,
+        format_report,
+    )
+
+    def variance(model, question, verdict):
+        return QuestionVariance(
+            question_id=question,
+            answer_format="numeric",
+            wordings=(WordingResult(0, 10, 10, 0.5, 0.1),),
+            between_sd=0.1,
+            within_sd=0.1,
+            ratio=1.0,
+            gap=0.1,
+            grand_mean=0.5,
+            verdict=verdict,
+            model_label=model,
+        )
+
+    report = format_report(
+        [
+            variance("claude", "a01-stable", "stable"),
+            variance("gemini", "a01-stable", "stable"),
+            variance("gemini", "a02-sensitive", "wording-sensitive"),
+        ]
+    )
+    assert "model: claude" in report
+    assert "model: gemini" in report
+    assert "2 question(s) checked" in report  # gemini
+    assert "1 question(s) checked" in report  # claude
+    assert report.index("model: claude") < report.index("model: gemini")
