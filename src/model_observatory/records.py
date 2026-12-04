@@ -24,7 +24,7 @@ import dataclasses
 import json
 from typing import Any
 
-SCHEMA = "observatory/v2"
+SCHEMA = "observatory/v3"
 
 #: Export tiers. `full` is every byte, and is what gets archived externally.
 #: `analysis` is what is small enough to commit: it drops only material that is
@@ -103,6 +103,14 @@ class Observation:
     inspect_version: str | None
     api_fields_unavailable: list[str]
     collection_metadata: dict[str, Any] | None  # hand-collection provenance
+    # --- catalog identity (v3; null on legacy rows that cannot be joined) ----
+    catalog_version: str | None = None
+    catalog_sha256: str | None = None
+    question_sha256: str | None = None
+    prompt_sha256: str | None = None
+    selection_sha256: str | None = None
+    question_hash_source: str | None = None  # catalog | legacy_v8_join | unresolved
+    scoring_version: str | None = None
     schema: str = SCHEMA
 
     def project(self, tier: str = "full") -> dict[str, Any]:
@@ -164,11 +172,20 @@ def write_jsonl(
     return len(observations)
 
 
-def write_dataset(observations: list[Observation], root: Any, tier: str = "analysis") -> list[Any]:
+def write_dataset(
+    observations: list[Observation],
+    root: Any,
+    tier: str = "analysis",
+    *,
+    replace: bool = False,
+) -> list[Any]:
     """Write the committable dataset: one gzipped file per run per model.
 
-    Files are rewritten rather than appended: a run is produced once, and a
-    half-appended file after a re-export would be worse than a replaced one.
+    A run's dataset file is a published projection, so a re-export of an existing
+    historical run must be deliberate: by default an existing file is refused
+    rather than silently replaced with a differently-derived projection (for
+    example v2 rows replaced by a v3 re-projection). Pass `replace=True` to
+    overwrite, which the CLI exposes as `--replace`.
     """
     from collections import defaultdict
     from pathlib import Path
@@ -179,9 +196,24 @@ def write_dataset(observations: list[Observation], root: Any, tier: str = "analy
             observation
         )
 
-    written: list[Path] = []
-    for (run_label, model_label), rows in sorted(grouped.items()):
+    targets: dict[tuple[str, str], Path] = {}
+    existing: list[Path] = []
+    for key in grouped:
+        run_label, model_label = key
         target = Path(root) / _slug(run_label) / f"{_slug(model_label)}.jsonl.gz"
+        targets[key] = target
+        if target.exists():
+            existing.append(target)
+    if existing and not replace:
+        listed = ", ".join(str(path) for path in existing)
+        raise ValueError(
+            f"refusing to replace existing dataset file(s): {listed} — pass --replace "
+            "to overwrite an archived run deliberately"
+        )
+
+    written: list[Path] = []
+    for key, rows in sorted(grouped.items()):
+        target = targets[key]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.unlink(missing_ok=True)
         write_jsonl(rows, target, tier=tier, compress=True)

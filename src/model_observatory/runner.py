@@ -53,10 +53,18 @@ from inspect_ai import eval as inspect_eval
 from inspect_ai.log import EvalLog
 from inspect_ai.model import Model
 
+from model_observatory.catalog import (
+    CatalogError,
+    QuestionCatalog,
+    load_catalog,
+    selection_sha256,
+)
 from model_observatory.config import ModelSpec, RunSpec
 from model_observatory.models import api_key_env_for, build_model
 from model_observatory.questions import QuestionBank, load_bank
 from model_observatory.task import (
+    catalog_expected_cells,
+    catalog_task_for,
     cell_id,
     expected_cells,
     meta_task_for,
@@ -316,10 +324,12 @@ def run_collection(
     target = log_dir or Path(spec.log_dir or "logs") / run_label
     target.mkdir(parents=True, exist_ok=True)
 
-    bank_path = resolve_bank_path(spec)
-    bank = load_bank(Path(bank_path))
+    selection = load_selection(spec)
+    instrument_path = (
+        spec.resolve_catalog() if selection.is_catalog else Path(selection.bank_path or "")
+    )
     commit, dirty, dirty_paths = harness_commit(
-        [p for p in (spec.source, Path(bank_path)) if p is not None]
+        [p for p in (spec.source, instrument_path) if p is not None]
     )
 
     # Make the log file name say which model produced it.
@@ -330,8 +340,9 @@ def run_collection(
         raise ValueError(f"no models matched {only!r}")
 
     write(
-        f"run {run_label}: {len(selected)} model(s), {len(bank)} question(s), "
-        f"{_planned_calls(spec, bank, selected)} call(s) planned"
+        f"run {run_label}: {len(selected)} model(s), "
+        f"{len(selection.question_ids) if selection.is_catalog else len(selection.bank or ())} "
+        f"question(s), {_planned_calls(spec, selection, selected)} call(s) planned"
     )
     write(f"logs -> {target}")
 
@@ -339,8 +350,7 @@ def run_collection(
         _prepare(
             model_spec,
             spec,
-            bank=bank,
-            bank_path=bank_path,
+            selection=selection,
             run_label=run_label,
             commit=commit,
             dirty=dirty,
@@ -399,6 +409,69 @@ def run_collection(
 
 
 @dataclass(frozen=True, slots=True)
+class Selection:
+    """The questions and cells a run asks: catalog or legacy bank.
+
+    `catalog` is None for a legacy run; `bank_path` is None for a catalog run.
+    Both forms expose the same `cells`, `sha256` and `meta_system_prompt`, so the
+    runner does not branch on the form beyond building tasks.
+    """
+
+    catalog: QuestionCatalog | None = None
+    bank: QuestionBank | None = None
+    bank_path: str | None = None
+    question_ids: tuple[str, ...] = ()
+    sha256: str | None = None
+
+    @property
+    def is_catalog(self) -> bool:
+        return self.catalog is not None
+
+    def cells(self, conditions: tuple[str, ...] | None) -> list[tuple[str, str]]:
+        if self.catalog is not None:
+            return [
+                (question.id, condition)
+                for question, condition in self.catalog.cells(conditions, self.question_ids)
+            ]
+        assert self.bank is not None
+        return [(question.id, condition) for question, condition in self.bank.cells(conditions)]
+
+    @property
+    def meta_system_prompt(self) -> str | None:
+        if self.catalog is not None:
+            return None
+        assert self.bank is not None
+        return self.bank.system_prompt
+
+
+def load_selection(spec: RunSpec) -> Selection:
+    """Resolve a spec to its questions, loading the catalog or bank once."""
+    if spec.is_catalog:
+        catalog = load_catalog(spec.resolve_catalog())
+        for question_id in spec.question_ids:
+            if question_id not in catalog.by_id:
+                raise CatalogError(
+                    f"selected question {question_id!r} is not in the catalog"
+                )
+        digest = selection_sha256(
+            catalog,
+            spec.question_ids,
+            samples=spec.samples,
+        )
+        return Selection(
+            catalog=catalog,
+            question_ids=spec.question_ids,
+            sha256=digest,
+        )
+    bank_path = resolve_bank_path(spec)
+    return Selection(
+        bank=load_bank(Path(bank_path)),
+        bank_path=bank_path,
+        sha256=spec.sha256 or None,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class _KeyProbePlan:
     """One model's validation: either a meta task to call, or an already-settled probe."""
 
@@ -433,7 +506,7 @@ def validate_keys(
     if not selected:
         raise ValueError(f"no models matched {only!r}")
 
-    bank = load_bank(Path(resolve_bank_path(spec)))
+    selection = load_selection(spec)
 
     plans: list[_KeyProbePlan] = []
     for model in selected:
@@ -466,7 +539,7 @@ def validate_keys(
                 )
             )
             continue
-        meta_task = meta_task_for(model, spec, bank.system_prompt)
+        meta_task = meta_task_for(model, spec, _meta_system_prompt(spec, selection))
         assert meta_task is not None  # the meta prompt is set, checked above
         plans.append(
             _KeyProbePlan(
@@ -572,8 +645,7 @@ def _prepare(
     model_spec: ModelSpec,
     spec: RunSpec,
     *,
-    bank: QuestionBank,
-    bank_path: str,
+    selection: Selection,
     run_label: str,
     commit: str | None,
     dirty: bool | None,
@@ -585,13 +657,19 @@ def _prepare(
     raised, so one broken model cannot keep the rest from running.
     """
     batched = bool(model_spec.params.get("batch"))
-    expected = {
-        cell_id(question_id, condition, index)
-        for question_id, condition, index in expected_cells(
-            bank,
-            samples=spec.samples_for(model_spec),
-            conditions=spec.conditions,
+    samples = spec.samples_for(model_spec)
+    if selection.is_catalog:
+        assert selection.catalog is not None
+        cells = catalog_expected_cells(
+            selection.catalog,
+            selection.question_ids,
+            samples=samples,
         )
+    else:
+        assert selection.bank is not None
+        cells = expected_cells(selection.bank, samples=samples, conditions=spec.conditions)
+    expected = {
+        cell_id(question_id, condition, index) for question_id, condition, index in cells
     }
     if spec.meta_prompt_for(model_spec):
         expected.add(cell_id("meta", "direct", 1))
@@ -611,7 +689,7 @@ def _prepare(
     metadata = _run_metadata(
         model_spec,
         spec,
-        bank=bank,
+        selection=selection,
         run_label=run_label,
         commit=commit,
         dirty=dirty,
@@ -625,14 +703,22 @@ def _prepare(
         f"interface:{model_spec.interface}",
     ]
 
+    if selection.is_catalog:
+        assert selection.catalog is not None
+        experiment_task = catalog_task_for(
+            model_spec, spec, selection.catalog, selection_sha256=selection.sha256
+        )
+    else:
+        assert selection.bank_path is not None
+        experiment_task = task_for(model_spec, spec, selection.bank_path)
     experiment = task_with(
-        task_for(model_spec, spec, bank_path),
+        experiment_task,
         model=experiment_model,
         metadata=metadata | {"kind": "experiment"},
         tags=tags + ["kind:experiment"],
     )
 
-    meta_task = meta_task_for(model_spec, spec, bank.system_prompt)
+    meta_task = meta_task_for(model_spec, spec, _meta_system_prompt(spec, selection))
     meta = (
         task_with(
             meta_task,
@@ -726,11 +812,49 @@ def _eval_tasks(tasks: list[Task], target: Path) -> list[EvalLog]:
     )
 
 
+def _meta_system_prompt(spec: RunSpec, selection: Selection) -> str | None:
+    """The system prompt the meta task uses: explicit for catalog runs, bank default for legacy."""
+    if selection.is_catalog:
+        return spec.meta_system_prompt
+    return selection.meta_system_prompt
+
+
+def _inventory(
+    selection: Selection, spec: RunSpec, model: ModelSpec
+) -> dict[str, Any]:
+    """The resolved cells for one model, plus the selected content they came from."""
+    samples = spec.samples_for(model)
+    if selection.is_catalog:
+        assert selection.catalog is not None
+        catalog = selection.catalog
+        questions = [
+            {
+                "id": question.id,
+                "question_sha256": question.sha256,
+                "conditions": list(question.conditions),
+                "samples": samples,
+            }
+            for question in catalog.select(selection.question_ids)
+        ]
+        return {
+            "catalog_version": catalog.version,
+            "catalog_sha256": catalog.sha256,
+            "selection_sha256": selection.sha256,
+            "questions": questions,
+            "meta_system_prompt": spec.meta_system_prompt,
+        }
+    assert selection.bank is not None
+    return {
+        "bank_version": selection.bank.version,
+        "bank_sha256": selection.bank.sha256,
+    }
+
+
 def _run_metadata(
     model_spec: ModelSpec,
     spec: RunSpec,
     *,
-    bank: QuestionBank,
+    selection: Selection,
     run_label: str,
     commit: str | None,
     dirty: bool | None,
@@ -744,8 +868,7 @@ def _run_metadata(
         "collection": model_spec.collection,
         "interface": model_spec.interface,
         "samples_planned": spec.samples_for(model_spec),
-        "bank_version": bank.version,
-        "bank_sha256": bank.sha256,
+        "inventory": _inventory(selection, spec, model_spec),
         "spec_sha256": spec.sha256,
         # Inspect records a short sha from the working directory; this is the full
         # one, plus whether the tree was dirty when the record was made.
@@ -757,8 +880,10 @@ def _run_metadata(
     }
 
 
-def _planned_calls(spec: RunSpec, bank: QuestionBank, models: list[ModelSpec]) -> int:
-    cells = len(bank.cells(spec.conditions))
+def _planned_calls(spec: RunSpec, selection: Selection, models: list[ModelSpec]) -> int:
+    cells = len(
+        selection.cells(None if selection.is_catalog else spec.conditions)
+    )
     total = 0
     for model in models:
         total += cells * spec.samples_for(model)

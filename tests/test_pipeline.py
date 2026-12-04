@@ -502,7 +502,11 @@ def test_the_dataset_is_one_gzipped_file_per_run_per_model(tmp_path, quiet):
     assert len(rows) == len(observations)
     assert {row["tier"] for row in rows} == {"analysis"}
 
-    # Re-exporting replaces the file rather than appending to it.
-    write_dataset(observations, root)
+    # A re-export refuses to replace a published file unless it is deliberate.
+    with pytest.raises(ValueError, match="refusing to replace"):
+        write_dataset(observations, root)
+
+    # Deliberate replacement rewrites rather than appends.
+    write_dataset(observations, root, replace=True)
     rows = [json.loads(line) for line in gzip.open(written[0], "rt", encoding="utf-8")]
     assert len(rows) == len(observations)

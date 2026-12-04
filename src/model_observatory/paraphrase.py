@@ -26,6 +26,12 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessage, ChatMessageSystem, ChatMessageUser
 from inspect_ai.solver import generate
 
+from model_observatory.catalog import (
+    QuestionCatalog,
+    QuestionDefinition,
+    load_catalog,
+    prompt_sha256,
+)
 from model_observatory.conditions import get_condition
 from model_observatory.questions import Question, QuestionBank, QuestionError, load_bank
 from model_observatory.records import Observation
@@ -52,7 +58,7 @@ EFFECT_FLOOR = 0.10
 _NEUTRAL_CONDITIONS = ("direct", "number", "probability")
 
 
-def check_condition(question: Question) -> str:
+def check_condition(question: Question | QuestionDefinition) -> str:
     """The single condition the paraphrase check renders `question` under."""
     for name in _NEUTRAL_CONDITIONS:
         if name in question.conditions:
@@ -122,6 +128,75 @@ def build_samples(bank: QuestionBank, *, samples: int) -> list[Sample]:
     return out
 
 
+def build_catalog_samples(
+    catalog: QuestionCatalog,
+    question_ids: tuple[str, ...],
+    *,
+    samples: int,
+) -> list[Sample]:
+    """The paraphrase set for selected catalog questions.
+
+    The wording override replaces the question body only; the complete condition
+    prompt and system prompt stay in place, matching the legacy path.
+    """
+    out: list[Sample] = []
+    selected = set(question_ids)
+    for question in catalog.questions:
+        if question.id not in selected:
+            continue
+        system_prompt = question.system_prompt
+        condition = check_condition(question)
+        wordings = question.wordings()
+        for wording_index, wording in enumerate(wordings):
+            for index in range(1, samples + 1):
+                prompt = question.render(condition, index, text=wording)
+                messages: list[ChatMessage] = []
+                if system_prompt:
+                    messages.append(ChatMessageSystem(content=system_prompt))
+                messages.append(
+                    ChatMessageUser(
+                        content=prompt,
+                        metadata={
+                            "cell": {
+                                "question_id": question.id,
+                                "condition": condition,
+                                "sample_index": index,
+                            }
+                        },
+                    )
+                )
+                out.append(
+                    Sample(
+                        id=f"{question.id}::w{wording_index:02d}::{index:03d}",
+                        input=messages,
+                        target=question.expected_for(index) or "",
+                        metadata={
+                            "kind": PARAPHRASE,
+                            "question_id": question.id,
+                            "question_type": question.type,
+                            "condition": condition,
+                            "sample_index": index,
+                            "wording_index": wording_index,
+                            "wording_count": len(wordings),
+                            "answer_format": question.answer_format,
+                            "choices": list(question.choices) if question.choices else None,
+                            "choice_order": list(question.ordered_choices(index) or []) or None,
+                            "expected": question.expected_for(index),
+                            "generic_framing": False,
+                            "catalog_version": catalog.version,
+                            "catalog_sha256": catalog.sha256,
+                            "question_sha256": question.sha256,
+                            "prompt_sha256": prompt_sha256(system_prompt, prompt),
+                            "model_label": None,
+                            "collection": "automated",
+                            "interface": "api",
+                            "run_label": None,
+                        },
+                    )
+                )
+    return out
+
+
 @task
 def paraphrase_check(
     *,
@@ -136,6 +211,28 @@ def paraphrase_check(
             samples=build_samples(bank, samples=samples),
             name=f"{bank.version}-paraphrase",
             location=bank_path,
+        ),
+        solver=generate(),
+        scorer=None,
+        name="observatory-paraphrase-check",
+    )
+
+
+@task
+def catalog_paraphrase_check(
+    *,
+    catalog_path: str,
+    question_ids: list[str] | tuple[str, ...],
+    samples: int = 5,
+) -> Task:
+    from pathlib import Path
+
+    catalog = load_catalog(Path(catalog_path))
+    return Task(
+        dataset=MemoryDataset(
+            samples=build_catalog_samples(catalog, tuple(question_ids), samples=samples),
+            name=f"{catalog.version}-paraphrase",
+            location=catalog_path,
         ),
         solver=generate(),
         scorer=None,

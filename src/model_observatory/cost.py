@@ -490,7 +490,7 @@ def format_estimate(est: CostEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_G
     shape = (
         f"{est.questions} question(s) x {est.conditions} condition(s)"
         if est.questions is not None
-        else f"{est.cells} cell(s) from the bank"
+        else f"{est.cells} cell(s) from the selection"
     )
     lines = [
         f"{shape} x {est.samples} sample(s) = {calls:,} call(s) per model",
@@ -785,7 +785,11 @@ def estimate_spec(
     price_ratio: float = DEFAULT_PRICE_RATIO,
     tier: str = "standard",
 ) -> SpecEstimate:
-    """Cost a run specification: its bank, its models, its per-model sample counts."""
+    """Cost a run specification: its selected cells, models and per-model sample counts.
+
+    `bank` may be a legacy `QuestionBank`, a `QuestionCatalog`, or a runner
+    `Selection`; only its `cells(conditions)` count is used.
+    """
     cells = len(bank.cells(spec.conditions))
     out: list[SpecModelCost] = []
     for model in spec.models:
@@ -864,7 +868,7 @@ def estimate_spec(
 
 def format_spec_estimate(est: SpecEstimate, *, usd_per_gbp: float = DEFAULT_USD_PER_GBP) -> str:
     width = max(len(m.label) for m in est.models)
-    lines = [f"{est.cells} cell(s) from the bank", ""]
+    lines = [f"{est.cells} cell(s) from the selection", ""]
     for m in est.models:
         tier_note = m.tier if m.tier_exact else f"{m.tier} (~avg)"
         detail = m.note or f"priced as {m.priced_as}, tier {tier_note}"

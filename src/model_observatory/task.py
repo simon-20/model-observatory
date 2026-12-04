@@ -23,6 +23,11 @@ from inspect_ai.dataset import MemoryDataset, Sample
 from inspect_ai.model import ChatMessage, ChatMessageSystem, ChatMessageUser
 from inspect_ai.solver import generate
 
+from model_observatory.catalog import (
+    QuestionCatalog,
+    QuestionDefinition,
+    prompt_sha256,
+)
 from model_observatory.config import ModelSpec, RunSpec
 from model_observatory.models import resolve_path
 from model_observatory.questions import Question, QuestionBank, load_bank
@@ -34,6 +39,19 @@ META = "meta"
 def cell_id(question_id: str, condition: str, sample_index: int) -> str:
     """The stable identity of one observation."""
     return f"{question_id}::{condition}::{sample_index:03d}"
+
+
+def _catalog_cell(
+    question: QuestionDefinition, condition: str, sample_index: int, prompt: str
+) -> dict[str, Any]:
+    """The cell identity sent to the model, with hashes for manual verification."""
+    return {
+        "question_id": question.id,
+        "condition": condition,
+        "sample_index": sample_index,
+        "question_sha256": question.sha256,
+        "prompt_sha256": prompt_sha256(question.system_prompt, prompt),
+    }
 
 
 def _messages(prompt: str, system_prompt: str | None, cell: Mapping[str, Any]) -> list[ChatMessage]:
@@ -88,6 +106,93 @@ def build_samples(
                 )
             )
     return out
+
+
+def build_catalog_samples(
+    catalog: QuestionCatalog,
+    question_ids: tuple[str, ...],
+    *,
+    model: ModelSpec,
+    samples: int,
+    conditions: tuple[str, ...] | None = None,
+    run_label: str | None = None,
+) -> list[Sample]:
+    """One Sample per (selected question, condition, sample index).
+
+    Only the selection is iterated, and each question carries its own system
+    prompt: there is no bank default to inherit.
+    """
+    out: list[Sample] = []
+    selected = set(question_ids)
+    for question in catalog.questions:
+        if question.id not in selected:
+            continue
+        system_prompt = question.system_prompt
+        for condition in question.conditions:
+            if conditions is not None and condition not in conditions:
+                continue
+            for index in range(1, samples + 1):
+                prompt = question.render(condition, index)
+                cell = _catalog_cell(question, condition, index, prompt)
+                out.append(
+                    Sample(
+                        id=cell_id(question.id, condition, index),
+                        input=_messages(prompt, system_prompt, cell),
+                        target=question.expected_for(index) or "",
+                        metadata=_catalog_sample_metadata(
+                            question=question,
+                            catalog=catalog,
+                            condition=condition,
+                            sample_index=index,
+                            prompt=prompt,
+                            model=model,
+                            run_label=run_label,
+                            kind=EXPERIMENT,
+                        ),
+                    )
+                )
+    return out
+
+
+def _catalog_sample_metadata(
+    *,
+    question: QuestionDefinition,
+    catalog: QuestionCatalog,
+    condition: str,
+    sample_index: int,
+    prompt: str,
+    model: ModelSpec,
+    run_label: str | None,
+    kind: str,
+    selection_sha256: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": kind,
+        "question_id": question.id,
+        "question_type": question.type,
+        "condition": condition,
+        "sample_index": sample_index,
+        "answer_format": question.answer_format,
+        "choices": list(question.choices) if question.choices else None,
+        "choice_order": list(question.ordered_choices(sample_index) or []) or None,
+        "expected": question.expected_for(sample_index),
+        "variant_index": (
+            (sample_index - 1) % len(question.variants) if question.variants else None
+        ),
+        "generic_framing": False,
+        "catalog_version": catalog.version,
+        "catalog_sha256": catalog.sha256,
+        "question_sha256": question.sha256,
+        "prompt_sha256": prompt_sha256(question.system_prompt, prompt),
+        "selection_sha256": selection_sha256,
+        "scoring_version": question.scoring_version,
+        "bank_version": None,
+        "bank_sha256": None,
+        "model_label": model.label,
+        "collection": model.collection,
+        "interface": model.interface,
+        "run_label": run_label,
+    }
 
 
 def _sample_metadata(
@@ -261,6 +366,52 @@ def expected_cells(
         for question, condition in bank.cells(conditions)
         for index in range(1, samples + 1)
     ]
+
+
+def catalog_expected_cells(
+    catalog: QuestionCatalog,
+    question_ids: tuple[str, ...],
+    *,
+    samples: int,
+    conditions: tuple[str, ...] | None = None,
+) -> list[tuple[str, str, int]]:
+    return [
+        (question.id, condition, index)
+        for question, condition in catalog.cells(conditions, question_ids)
+        for index in range(1, samples + 1)
+    ]
+
+
+def catalog_task_for(
+    spec: ModelSpec,
+    run: RunSpec,
+    catalog: QuestionCatalog,
+    *,
+    selection_sha256: str | None = None,
+) -> Task:
+    """The catalog collection task for one model, built from a loaded catalog."""
+    model = spec
+    dataset = build_catalog_samples(
+        catalog,
+        run.question_ids,
+        model=model,
+        samples=run.samples_for(spec),
+        conditions=run.conditions,
+        run_label=run.run_label,
+    )
+    if selection_sha256 is not None:
+        for sample in dataset:
+            sample.metadata = {**(sample.metadata or {}), "selection_sha256": selection_sha256}
+    return Task(
+        dataset=MemoryDataset(
+            samples=dataset,
+            name=catalog.version,
+            location=str(catalog.source) if catalog.source else catalog.version,
+        ),
+        solver=generate(),
+        scorer=None,
+        name=f"observatory-{spec.label}",
+    )
 
 
 def resolve_bank_path(run: RunSpec) -> str:

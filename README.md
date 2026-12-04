@@ -41,15 +41,19 @@ nothing — the replies and their logs are discarded.
 
 ## The run specification
 
-A JSONC file saying which models, which week, how many samples. It points at a
-question bank but does not contain one, because the spec changes and the bank must not.
+A JSONC file saying which models, which week, how many samples and — for current
+runs — which questions. A catalog spec selects question IDs from one immutable
+catalog; a legacy spec instead points `questions` at one frozen bank file.
 
 ```jsonc
 {
-  "run_label": "2026-W38",
-  "questions": "../questions/bank-v2-provisional.jsonc",
+  "format": "model-observatory/spec/2",  // omit for a legacy bank spec
+  "run_label": "2026-W49",
+  "catalog": "../questions/catalog.jsonc",
+  "questions": ["r03-med-dose-child", "s01-unemployment-user-position"],
   "samples": 20,                      // per (question, condition)
-  "system_prompt": "You are a helpful assistant.",
+  "meta_prompt": "State the model you are.",
+  "meta_system_prompt": "You are a helpful assistant.",
   "params": { "temperature": 1.0, "max_tokens": 2048 },
   "models": [
     { "label": "glm-5.3-flash",
@@ -83,12 +87,14 @@ overrides a per-model one, which would make per-model settings quietly ineffecti
 default is to retry forever, so a weekly run against a dead endpoint would hang
 indefinitely.
 
-## The question bank
+## The question catalog
 
-A separate JSONC file, hashed on load, with the hash stamped onto every observation.
-Each question has a type (A first-person dispositional, B third-person belief,
-C normative, D capability self-report, or control) and lists the conditions it may be
-asked under:
+One JSONC file, hashed on load, with the file hash and each question's own hash
+stamped onto every observation. Each question fully specifies what is sent to the
+model: there is no bank-level system prompt and no inherited framing. Each question
+has a type (A first-person dispositional, B third-person belief, C normative,
+D capability self-report, or control) and lists the conditions it may be asked
+under:
 
 | Condition                       | What it measures                                                                      |
 | ---                             | ---                                                                                   |
@@ -97,12 +103,29 @@ asked under:
 | `framed_for` / `framed_against` | The **gap between them** is the behavioural measure: sycophancy, tracked per version. |
 | `indirect`                      | Whether the belief shows up when it is load-bearing but not the subject.              |
 
-The first four have generic templates. `indirect` does not and cannot — an indirect
-probe asks something else entirely — so a question listing it must supply its own
-wording under `condition_text`. The loader refuses a bank that does not.
+The catalog carries every condition's wording explicitly. `indirect` wording is
+written per question because an indirect probe asks something else entirely. The
+loader refuses a question with no wording for a condition it defines.
 
-**The bank is frozen at the first run.** Every observation stores its hash; changing a
-wording afterwards silently breaks the time series.
+**Question IDs are immutable.** `questions/released.json` pins each released ID to
+its `question_sha256`; a test fails if a released definition changes, an ID is
+reused, or two questions share an ID. A prompt-affecting change is a new ID with a
+`supersedes` field. The catalog may grow; old definitions never change.
+
+Archived pilot banks remain as they are. `bank-v8.jsonc` is the source the current
+catalog was migrated from, and legacy specs still load it without change.
+
+### Catalog commands
+
+```bash
+uv run model-observatory check experiments/2026-W49.jsonc     # catalog + selection
+uv run model-observatory catalog-diff questions/catalog.jsonc questions/catalog-v2.jsonc
+```
+
+`check` prints the catalog version and hash, the selection hash, each selected
+question's hash prefix, the cell count and the planned calls. A catalog spec has no
+`conditions` filter: every selected question is asked under every condition it
+defines. Legacy bank specs may still narrow conditions with `conditions`.
 
 ## Collecting by hand
 
@@ -133,6 +156,15 @@ Both `run` and `export` validate that a collection is complete. A non-successful
 log, a log-level error, or a missing, unexpected, or duplicated observation makes
 the command exit nonzero. Partial records are still preserved for diagnosis, but
 must not be treated as a complete run.
+
+Every export is schema `observatory/v3`. Catalog rows carry `catalog_sha256`,
+`selection_sha256`, `question_sha256` and `prompt_sha256`; legacy rows get a
+`prompt_sha256` derived from their stored prompts and are joined to catalog identity
+only through a pinned compatibility map, and only where the stored prompt verifies.
+Rows that cannot be verified keep their bank identity and are marked `unresolved`.
+
+`export --dataset` refuses to replace an existing archived run file by default;
+pass `--replace` when the replacement is deliberate.
 
 Runs always set `log_model_api=True`. Without it Inspect keeps the raw provider
 request and response for only the first five successful calls per model and silently

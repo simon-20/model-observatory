@@ -90,6 +90,8 @@ class ManualRecord:
     web_ui_url: str | None = None
     notes: str | None = None
     model_label: str | None = None
+    question_sha256: str | None = None
+    prompt_sha256: str | None = None
 
     @property
     def key(self) -> CellKey:
@@ -142,6 +144,8 @@ def load_transcript(path: Path, *, model_label: str | None = None) -> dict[CellK
                 web_ui_url=_opt(data.get("web_ui_url")),
                 notes=_opt(data.get("notes")),
                 model_label=_opt(entry_label),
+                question_sha256=_opt(data.get("question_sha256")),
+                prompt_sha256=_opt(data.get("prompt_sha256")),
             )
         except KeyError as exc:
             raise ManualTranscriptError(f"{path}:{number}: missing required field {exc}") from exc
@@ -210,6 +214,8 @@ class ManualModelAPI(ModelAPI):
                 f"condition={key[1]!r} sample={key[2]} in {self.transcript}"
             )
 
+        _verify_hashes(cell, record, self.transcript)
+
         message = ChatMessageAssistant(
             content=record.response,
             model=self.model_name,
@@ -260,6 +266,37 @@ class ManualModelAPI(ModelAPI):
     def missing_cells(self, expected: list[CellKey]) -> list[CellKey]:
         """Cells with no collected answer yet — used by `check`."""
         return [key for key in expected if key not in self._records]
+
+
+def _verify_hashes(cell: dict[str, Any], record: ManualRecord, transcript: str) -> None:
+    """A catalog run requires the record's hashes and checks them against the cell.
+
+    The cell's hashes come from the actual selected question and the concrete
+    rendered prompt, so a match proves the pasted answer belongs to this prompt;
+    comparing the record only to itself would not. Legacy runs stamp no hashes on
+    the cell, so old transcripts keep working on the legacy-bank path.
+    """
+    expected_question = cell.get("question_sha256")
+    expected_prompt = cell.get("prompt_sha256")
+    if expected_question is None and expected_prompt is None:
+        return
+    key = (
+        f"question={record.question_id!r} condition={record.condition!r} "
+        f"sample={record.sample_index}"
+    )
+    if not record.question_sha256 or not record.prompt_sha256:
+        raise ManualTranscriptError(
+            f"{transcript}: {key} has no question_sha256/prompt_sha256 — a catalog run "
+            "requires both, so a pasted answer cannot be attributed to a different prompt"
+        )
+    if record.question_sha256 != expected_question:
+        raise ManualTranscriptError(
+            f"{transcript}: {key} question_sha256 does not match the selected question"
+        )
+    if record.prompt_sha256 != expected_prompt:
+        raise ManualTranscriptError(
+            f"{transcript}: {key} prompt_sha256 does not match the rendered prompt"
+        )
 
 
 def _cell_from_input(input: list[ChatMessage]) -> dict[str, Any]:

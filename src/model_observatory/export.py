@@ -23,6 +23,8 @@ from typing import Any
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, EvalSample, list_eval_logs, read_eval_log
 
+from model_observatory.catalog import prompt_sha256
+from model_observatory.compat import resolve_legacy_identity
 from model_observatory.records import Observation
 
 
@@ -38,6 +40,7 @@ class ExportSummary:
     missing_observations: int
     unexpected_observations: int
     duplicate_observations: int
+    missing_prompt_hashes: int = 0
 
     @property
     def acceptance_errors(self) -> int:
@@ -47,6 +50,7 @@ class ExportSummary:
             + self.missing_observations
             + self.unexpected_observations
             + self.duplicate_observations
+            + self.missing_prompt_hashes
         )
 
     @property
@@ -54,7 +58,9 @@ class ExportSummary:
         return self.acceptance_errors == 0
 
 
-def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
+def export_logs(
+    log_dir: Path, *, legacy_map: Any = None
+) -> tuple[list[Observation], ExportSummary]:
     """Read every log under `log_dir` and flatten it.
 
     Export is an acceptance check as well as a projection. A log that did not
@@ -71,6 +77,7 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
     failed_logs = 0
     missing_observations = 0
     unexpected_observations = 0
+    missing_prompt_hashes = 0
     seen: Counter[tuple[str, str, str]] = Counter()
 
     for info in infos:
@@ -88,7 +95,7 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
             missing_observations += max(0, expected_count - len(actual_ids))
             unexpected_observations += max(0, len(actual_ids) - expected_count)
 
-        for observation in observations_from_log(log):
+        for observation in observations_from_log(log, legacy_map=legacy_map):
             observations.append(observation)
             identity = (
                 observation.run_id or observation.run_label or "",
@@ -108,6 +115,10 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
                     truncated += 1
             if observation.raw_response is None and observation.collection != "manual":
                 missing_raw += 1
+            # A v3 row must carry a prompt hash. Legacy rows get one derived from
+            # their stored prompts; only a genuinely absent prompt would fail here.
+            if observation.prompt_sha256 is None:
+                missing_prompt_hashes += 1
     return observations, ExportSummary(
         logs=len(infos),
         observations=len(observations),
@@ -119,6 +130,7 @@ def export_logs(log_dir: Path) -> tuple[list[Observation], ExportSummary]:
         missing_observations=missing_observations,
         unexpected_observations=unexpected_observations,
         duplicate_observations=sum(count - 1 for count in seen.values() if count > 1),
+        missing_prompt_hashes=missing_prompt_hashes,
     )
 
 
@@ -129,15 +141,21 @@ def _dataset_sample_ids(log: EvalLog) -> set[str]:
     return {str(sample_id) for sample_id in (dataset.sample_ids or [])}
 
 
-def observations_from_log(log: EvalLog) -> Iterator[Observation]:
-    """Project one Inspect log into observation records."""
+def observations_from_log(
+    log: EvalLog, *, legacy_map: Any = None
+) -> Iterator[Observation]:
+    """Project one Inspect log into observation records.
+
+    `legacy_map` is an optional compatibility map; when given, legacy bank rows
+    are joined to catalog identity only if their rendered prompt verifies.
+    """
     spec = log.eval
     run_metadata = spec.metadata or {}
     revision = spec.revision
     packages = spec.packages or {}
 
     for sample in log.samples or []:
-        yield _observation(
+        observation = _observation(
             sample=sample,
             model_string=spec.model,
             base_url=spec.model_base_url,
@@ -149,6 +167,7 @@ def observations_from_log(log: EvalLog) -> Iterator[Observation]:
             harness_dirty=revision.dirty if revision else None,
             inspect_version=packages.get("inspect_ai"),
         )
+        yield resolve_legacy_identity(observation, legacy_map)
 
 
 def _observation(
@@ -186,6 +205,7 @@ def _observation(
 
     output = sample.output
     output_metadata = (output.metadata if output else None) or {}
+    inventory = run_metadata.get("inventory") or {}
 
     sample_error = sample.error.message if sample.error else None
 
@@ -232,12 +252,25 @@ def _observation(
         bank_version=meta.get("bank_version"),
         bank_sha256=meta.get("bank_sha256"),
         spec_sha256=run_metadata.get("spec_sha256"),
+        catalog_version=meta.get("catalog_version") or inventory.get("catalog_version"),
+        catalog_sha256=meta.get("catalog_sha256") or inventory.get("catalog_sha256"),
+        question_sha256=meta.get("question_sha256"),
+        prompt_sha256=meta.get("prompt_sha256")
+        or _derived_prompt_sha256(_system_prompt(sample), _user_prompt(sample)),
+        selection_sha256=meta.get("selection_sha256") or inventory.get("selection_sha256"),
+        question_hash_source="catalog" if meta.get("question_sha256") else None,
+        scoring_version=meta.get("scoring_version"),
         harness_commit=harness_commit,
         harness_dirty=harness_dirty,
         inspect_version=inspect_version,
         api_fields_unavailable=list(output_metadata.get("api_fields_unavailable") or []),
         collection_metadata=output_metadata or None,
     )
+
+
+def _derived_prompt_sha256(system_prompt: str | None, user_prompt: str) -> str:
+    """The prompt hash for a legacy row, from its stored prompts."""
+    return prompt_sha256(system_prompt, user_prompt)
 
 
 def _last_model_event(sample: EvalSample) -> ModelEvent | None:

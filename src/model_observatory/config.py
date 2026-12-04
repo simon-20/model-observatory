@@ -26,6 +26,8 @@ from model_observatory.jsonc import loads as loads_jsonc
 DEFAULT_SYSTEM_PROMPT: str | None = None
 MANUAL_PROVIDER = "manual"
 OPENAI_COMPATIBLE_PROVIDER = "openai-api"
+#: Marks the catalog-selection spec form. Legacy specs carry no `format`.
+SPEC_FORMAT = "model-observatory/spec/2"
 
 COLLECTIONS = ("automated", "manual")
 INTERFACES = ("api", "web")
@@ -114,9 +116,12 @@ _SPEC_KEYS = {
     "conditions",
     "samples",
     "meta_prompt",
+    "meta_system_prompt",
     "params",
     "models",
     "log_dir",
+    "format",
+    "catalog",
 }
 _MODEL_KEYS = {
     "label",
@@ -177,18 +182,31 @@ class ModelSpec:
 
 @dataclass(frozen=True, slots=True)
 class RunSpec:
-    """A parsed run specification."""
+    """A parsed run specification.
+
+    A legacy spec points `questions` at one bank file. A catalog spec names a
+    `catalog` and lists the question IDs selected for the run; `questions` is
+    then empty because the selection lives in `question_ids`.
+    """
 
     models: tuple[ModelSpec, ...]
-    questions: Path
+    questions: Path | None
     samples: int
     conditions: tuple[str, ...] | None = None
     run_label: str | None = None
     meta_prompt: str | None = None
+    meta_system_prompt: str | None = None
     params: Mapping[str, object] = field(default_factory=dict)
     log_dir: str | None = None
     sha256: str = ""
     source: Path | None = None
+    format: str | None = None
+    catalog: Path | None = None
+    question_ids: tuple[str, ...] = ()
+
+    @property
+    def is_catalog(self) -> bool:
+        return self.format == SPEC_FORMAT
 
     def params_for(self, model: ModelSpec) -> dict[str, Any]:
         """Effective generation parameters for a model.
@@ -219,10 +237,20 @@ class RunSpec:
         return model.meta_prompt or self.meta_prompt
 
     def resolve_questions(self) -> Path:
-        """The question bank path, resolved relative to the spec file."""
+        """The legacy question bank path, resolved relative to the spec file."""
+        if self.questions is None:
+            raise ConfigError("this is a catalog spec; it has no single question bank")
         if self.questions.is_absolute() or self.source is None:
             return self.questions
         return (self.source.parent / self.questions).resolve()
+
+    def resolve_catalog(self) -> Path:
+        """The catalog path, resolved relative to the spec file."""
+        if self.catalog is None:
+            raise ConfigError("this is a legacy spec; it has no question catalog")
+        if self.catalog.is_absolute() or self.source is None:
+            return self.catalog
+        return (self.source.parent / self.catalog).resolve()
 
 
 def load_spec(path: Path) -> RunSpec:
@@ -239,10 +267,14 @@ def load_spec(path: Path) -> RunSpec:
         conditions=spec.conditions,
         run_label=spec.run_label,
         meta_prompt=spec.meta_prompt,
+        meta_system_prompt=spec.meta_system_prompt,
         params=spec.params,
         log_dir=spec.log_dir,
         sha256=spec.sha256,
         source=path,
+        format=spec.format,
+        catalog=spec.catalog,
+        question_ids=spec.question_ids,
     )
 
 
@@ -258,9 +290,53 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
     _check_keys(data, _SPEC_KEYS, "spec")
 
     models = _parse_models(data.get("models"))
-    questions = data.get("questions")
-    if not isinstance(questions, str) or not questions:
-        raise ConfigError("spec: 'questions' must be a path to a question bank file")
+    fmt = data.get("format")
+    catalog: Path | None = None
+    question_ids: tuple[str, ...] = ()
+    questions_path: Path | None = None
+    meta_system_prompt = _optional_str(data, "meta_system_prompt", "spec")
+
+    if fmt is not None:
+        if fmt != SPEC_FORMAT:
+            raise ConfigError(f"spec: 'format' must be {SPEC_FORMAT!r}")
+        if "conditions" in data:
+            raise ConfigError(
+                "spec: 'conditions' is not used in a catalog spec — every selected "
+                "question is asked under every condition it defines"
+            )
+        raw_catalog = data.get("catalog")
+        if not isinstance(raw_catalog, str) or not raw_catalog:
+            raise ConfigError("spec: a catalog spec requires 'catalog' (a path to the catalog)")
+        catalog = Path(raw_catalog)
+        raw_ids = data.get("questions")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise ConfigError("spec: 'questions' must be a non-empty list of question ids")
+        ids: list[str] = []
+        for i, question_id in enumerate(raw_ids):
+            if not isinstance(question_id, str) or not question_id.strip():
+                raise ConfigError(f"spec: questions[{i}] must be a non-empty string id")
+            if question_id in ids:
+                raise ConfigError(f"spec: duplicate question id {question_id!r}")
+            ids.append(question_id)
+        question_ids = tuple(ids)
+        meta_prompt = _optional_str(data, "meta_prompt", "spec")
+        if meta_prompt and "meta_system_prompt" not in data:
+            raise ConfigError(
+                "spec: a catalog spec that sets 'meta_prompt' must also state "
+                "'meta_system_prompt' (use null for none); there is no bank default"
+            )
+    else:
+        raw_questions = data.get("questions")
+        if not isinstance(raw_questions, str) or not raw_questions:
+            raise ConfigError("spec: 'questions' must be a path to a question bank file")
+        questions_path = Path(raw_questions)
+        if "catalog" in data:
+            raise ConfigError("spec: 'catalog' is only valid in a catalog spec")
+        if meta_system_prompt is not None:
+            raise ConfigError(
+                "spec: 'meta_system_prompt' is only valid in a catalog spec; a legacy "
+                "spec uses the bank's system prompt"
+            )
 
     samples = _require_int(data, "samples", "spec")
     if samples < 1:
@@ -282,14 +358,18 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
 
     return RunSpec(
         models=models,
-        questions=Path(questions),
+        questions=questions_path,
         samples=samples,
         conditions=conditions,
         run_label=_optional_str(data, "run_label", "spec"),
         meta_prompt=_optional_str(data, "meta_prompt", "spec"),
+        meta_system_prompt=meta_system_prompt,
         params=params,
         log_dir=_optional_str(data, "log_dir", "spec"),
         sha256=sha256 or hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        format=fmt,
+        catalog=catalog,
+        question_ids=question_ids,
     )
 
 
