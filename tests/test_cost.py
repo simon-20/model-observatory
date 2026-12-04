@@ -766,3 +766,111 @@ def test_generic_estimate_excludes_a_provider():
     assert excluded.usd_per_week == 0
     assert excluded.excluded_usd_per_week == pytest.approx(plain.usd_per_week)
     assert excluded.all_usd_per_week == pytest.approx(plain.usd_per_week)
+
+
+_META_PRICING_MD = """# Pricing and rate limits
+
+## Model pricing
+
+### Muse Wonder
+
+Model: `muse-wonder-1.0`.
+
+| Usage        | Contributor mode (per 1M tokens) | Standard mode (per 1M tokens) |
+| :----------- | :------------------------------- | :---------------------------- |
+| Cached input | Not available                    | $0.20                         |
+| Input        | Not available                    | $4.00                         |
+| Output       | Not available                    | $20.00                        |
+
+### Muse Spark
+
+Models: `muse-spark-1.3` and `muse-spark-1.2` in Standard mode;
+`muse-spark-1.3-contributor` in Contributor mode.
+
+| Usage        | Contributor mode (per 1M tokens) | Standard mode (per 1M tokens) |
+| :----------- | :------------------------------- | :---------------------------- |
+| Cached input | $0.002                           | $0.15                         |
+| Input        | $0.10                            | $1.25                         |
+| Output       | $0.20                            | $4.25                         |
+
+### Muse Ember
+
+Model: `muse-ember-1.0`, in Standard mode only.
+
+| Usage        | Up to 200K input tokens (per 1M tokens) | Over 200K input tokens (per 1M tokens) |
+| :----------- | :-------------------------------------- | :------------------------------------- |
+| Cached input | $0.004                                  | $0.012                                 |
+| Input        | $0.10                                   | $0.30                                  |
+| Output       | $0.50                                   | $1.50                                  |
+
+### Muse Image
+
+| Usage           | Price           |
+| :-------------- | :-------------- |
+| Generated image | $0.01 per image |
+"""
+
+
+def test_meta_pricing_parser_reads_modes_and_short_context_rate():
+    from model_observatory.cost import parse_meta_pricing
+
+    assert parse_meta_pricing(_META_PRICING_MD) == {
+        "muse-wonder-1.0": {"in": 4.0, "out": 20.0},
+        # Standard ids take the Standard column, the -contributor id its own.
+        "muse-spark-1.3": {"in": 1.25, "out": 4.25},
+        "muse-spark-1.2": {"in": 1.25, "out": 4.25},
+        "muse-spark-1.3-contributor": {"in": 0.1, "out": 0.2},
+        # Muse Ember's columns are length tiers: the first is the normal rate.
+        "muse-ember-1.0": {"in": 0.1, "out": 0.5},
+        # Muse Image is per-image and must not become a token rate.
+    }
+
+
+def test_meta_is_a_priced_provider_resolved_by_service():
+    from model_observatory.cost import PROVIDERS, resolve_spec_model
+
+    assert "meta" in PROVIDERS
+    assert any(key.startswith("meta:") for key in PRICES)
+    price, priced_as = resolve_spec_model("meta", None, "muse-ember")
+    assert priced_as == "meta" and price.provider == "meta"
+    assert price.maker == "meta"
+    assert price.rates(3.0) == pytest.approx((0.1, 0.5))
+
+
+def test_meta_refresh_writes_a_provider_block(monkeypatch, tmp_path):
+    import io
+    import json
+
+    from model_observatory import cost as cost_module
+
+    target = tmp_path / "prices.json"
+    target.write_text(
+        json.dumps(
+            {
+                "as_at": "2026-01-01",
+                "providers": {"openrouter": {"kind": "split", "models": {}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cost_module, "PRICES_PATH", target)
+
+    class _Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_val, exc_tb):
+            return False
+
+    # The only fetch inside refresh_prices() is OpenRouter's.
+    monkeypatch.setattr(
+        cost_module.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _Response(b'{"data": []}'),
+    )
+    cost_module.refresh_prices(meta={"muse-ember-1.0": {"in": 0.1, "out": 0.5}})
+
+    meta = json.loads(target.read_text(encoding="utf-8"))["providers"]["meta"]
+    assert meta["source"] == cost_module.META_PRICING_URL
+    assert meta["tiers"] == {"standard": 1.0}
+    assert meta["models"] == {"muse-ember-1.0": {"in": 0.1, "out": 0.5}}

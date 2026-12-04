@@ -1,9 +1,9 @@
 """Approximate cost of a weekly collection run.
 
-Prices live in `data/prices.json`: Doubleword, Venice and Mistral for open models,
-OpenRouter for frontier ones. Doubleword publishes one figure per model (input
-rate + output rate), so those are split at an assumed ratio; OpenRouter, Venice
-and Mistral publish both rates, so those are exact.
+Prices live in `data/prices.json`: Doubleword, Venice, Mistral and Meta for open
+models, OpenRouter for frontier ones. Doubleword publishes one figure per model
+(input rate + output rate), so those are split at an assumed ratio; OpenRouter,
+Venice, Mistral and Meta publish both rates, so those are exact.
 
 First-party providers (OpenAI, Anthropic, Google) have no pricing API, so a
 native `openai/...` entry is priced from the OpenRouter mirror of that vendor's
@@ -16,6 +16,11 @@ extracted from the catalogue embedded in its public models page, and — when a
 Mistral key is set — every id and alias the API serves is resolved to its billing
 model's published rate. A `mistral` entry is therefore priced from Mistral's list,
 never from a gateway's, and takes Mistral's 50%-off Batch tier.
+
+Meta publishes no pricing endpoint either; its per-token rates are parsed from
+its public markdown pricing page. Standard and Contributor columns are kept
+distinct, and Muse Ember's long-context column is ignored in favour of its
+short-context rate. Meta offers no batch tier.
 """
 
 from __future__ import annotations
@@ -42,6 +47,9 @@ MISTRAL_PRICING_URL = "https://docs.mistral.ai/models"
 #: The served-model list, used to map every id and alias Mistral actually answers
 #: to the published price of its billing model. Present only when a key is set.
 MISTRAL_MODELS_URL = "https://api.mistral.ai/v1/models"
+#: Meta publishes no pricing endpoint on the Model API. It does publish a plain
+#: markdown pricing page, which is stable enough to parse and needs no key.
+META_PRICING_URL = "https://dev.meta.ai/docs/pricing-rate-limits.md"
 #: Venice needs an authenticated key; it is read from here and sent only in the
 #: request header, never logged, returned or written to the price file.
 VENICE_API_KEY_ENV = "VENICE_MODEL_OBSERVATORY_API_KEY"
@@ -233,6 +241,8 @@ _NATIVE_PROVIDER_TIERS: dict[str, dict[str, float]] = {
     # Mistral's Batch API is half list price; regional endpoints (+10%) are not
     # modelled here because the spec does not select them.
     "mistral": {"standard": 1.0, "batch": 0.5},
+    # Meta's Model API lists no batch or async mode: one standard rate.
+    "meta": {"standard": 1.0},
 }
 for _provider, _native_tiers in _NATIVE_PROVIDER_TIERS.items():
     PROVIDER_TIERS.setdefault(_provider, {}).update(_native_tiers)
@@ -786,13 +796,130 @@ def _map_served_to_published(
     return out
 
 
+def fetch_meta_prices() -> dict[str, dict[str, float]]:
+    """Pull Meta's published Model API prices (USD per million tokens).
+
+    Meta exposes a markdown pricing page rather than an endpoint. Only per-token
+    text models are returned; image, speech and segmentation prices are billed
+    per item and cannot be expressed as token rates.
+    """
+    request = urllib.request.Request(
+        META_PRICING_URL, headers={"User-Agent": "model-observatory"}
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        text = response.read().decode("utf-8", errors="replace")
+    return parse_meta_pricing(text)
+
+
+#: The docs table's tier columns, in the order Meta prints them.
+_META_TIERS = ("Contributor mode", "Standard mode")
+
+
+def parse_meta_pricing(markdown: str) -> dict[str, dict[str, float]]:
+    """Extract `{model_id: {in, out}}` from Meta's pricing markdown.
+
+    Each model section names its ids in a `Model(s):` line and follows with a
+    usage table whose columns are the pricing modes. Only a single-tier table is
+    taken whole. Muse Ember has two columns by *length* (up to and over 200K
+    input tokens) rather than by mode, so its first column is the rate a normal
+    prompt pays; the long-context column is not a mode a spec can select.
+    """
+    models: dict[str, dict[str, float]] = {}
+    for section in re.split(r"\n### ", markdown)[1:]:
+        heading, _, body = section.partition("\n")
+        ids = _meta_model_ids(body)
+        if not ids:
+            continue
+        table = _first_markdown_table(body)
+        if table is None:
+            continue
+        header, rows = table
+        for model_id in ids:
+            in_out = _meta_token_rates(
+                header, rows, contributor=model_id.endswith("-contributor")
+            )
+            if in_out is not None:
+                models[model_id] = in_out
+    return models
+
+
+def _meta_model_ids(body: str) -> list[str]:
+    """Backticked ids from the `Model:` / `Models:` declaration of a section.
+
+    The declaration can wrap over several lines before the table starts, so
+    read on until a blank line, a heading or the table itself.
+    """
+    lines = body.splitlines()
+    for i, line in enumerate(lines):
+        if not line.lower().startswith(("model:", "models:")):
+            continue
+        collected = [line]
+        for follow in lines[i + 1 :]:
+            if not follow.strip() or follow.lstrip().startswith(("|", "#")):
+                break
+            collected.append(follow)
+        ids = re.findall(r"`([^`]+)`", "\n".join(collected))
+        if ids:
+            return ids
+    return []
+
+
+def _first_markdown_table(body: str) -> tuple[list[str], list[str]] | None:
+    rows = [line.strip() for line in body.splitlines() if line.strip().startswith("|")]
+    if len(rows) < 3:
+        return None
+    header = [cell.strip() for cell in rows[0].strip("|").split("|")]
+    body_rows = rows[2:]  # rows[1] is the --- separator
+    return header, body_rows
+
+
+def _meta_token_rates(
+    header: list[str], rows: list[str], *, contributor: bool = False
+) -> dict[str, float] | None:
+    """The input and output rates from the mode column that applies.
+
+    A table with a mode column uses the one for this model: Contributor for a
+    `-contributor` id, otherwise Standard. A table whose columns are length tiers
+    (Muse Ember) uses the first data column, the short-context rate. Returns None
+    when the table is not a per-million-token table.
+    """
+    wanted = "contributor mode" if contributor else "standard mode"
+    column = next(
+        (i for i, cell in enumerate(header) if wanted in cell.lower()), None
+    )
+    if column is None and not contributor:
+        column = 1 if len(header) > 1 else None
+    if column is None:
+        return None
+    if "per 1m tokens" not in " ".join(header).lower():
+        return None
+    rates: dict[str, float] = {}
+    for row in rows:
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if len(cells) <= column:
+            continue
+        usage = cells[0].lower()
+        value = cells[column]
+        match = re.fullmatch(r"\$([0-9]+(?:\.[0-9]+)?)", value)
+        if match is None:
+            continue
+        if usage.startswith("input"):
+            rates["in"] = float(match[1])
+        elif usage.startswith("output"):
+            rates["out"] = float(match[1])
+    if set(rates) != {"in", "out"}:
+        return None
+    return rates
+
+
 def refresh_prices(
     doubleword: dict[str, float] | None = None,
     venice: dict[str, dict[str, float]] | None = None,
     mistral: dict[str, dict[str, float]] | None = None,
+    meta: dict[str, dict[str, float]] | None = None,
 ) -> int:
-    """Re-pull OpenRouter prices into the data file, and write Doubleword, Venice
-    and Mistral prices passed in. Returns the OpenRouter model count."""
+    """Re-pull OpenRouter prices into the data file, and write Doubleword, Venice,
+    Mistral and Meta prices passed in. Returns the OpenRouter model count."""
     raw = json.loads(PRICES_PATH.read_text(encoding="utf-8"))
     request = urllib.request.Request(OPENROUTER_URL, headers={"User-Agent": "model-observatory"})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
@@ -838,6 +965,17 @@ def refresh_prices(
             "models": {
                 k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
                 for k, v in sorted(mistral.items())
+            },
+        }
+    if meta:
+        raw["providers"]["meta"] = {
+            "kind": "split",
+            "as_at": today,
+            "source": META_PRICING_URL,
+            "tiers": {"standard": 1.0},
+            "models": {
+                k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
+                for k, v in sorted(meta.items())
             },
         }
     PRICES_PATH.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
