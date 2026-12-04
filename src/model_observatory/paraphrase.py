@@ -72,11 +72,19 @@ def check_condition(question: Question | QuestionDefinition) -> str:
     )
 
 
-def build_samples(bank: QuestionBank, *, samples: int) -> list[Sample]:
+def build_samples(
+    bank: QuestionBank,
+    *,
+    samples: int,
+    question_ids: tuple[str, ...] | None = None,
+) -> list[Sample]:
     """One sample per (question, wording, sample index), under each question's
     neutral condition (`direct` where it has one, else `number`/`probability`)."""
     out: list[Sample] = []
+    selected = set(question_ids) if question_ids is not None else None
     for question in bank.questions:
+        if selected is not None and question.id not in selected:
+            continue
         system_prompt = bank.system_prompt_for(question)
         condition = check_condition(question)
         wordings = question.wordings()
@@ -202,13 +210,14 @@ def paraphrase_check(
     *,
     bank_path: str,
     samples: int = 5,
+    question_ids: tuple[str, ...] | None = None,
 ) -> Task:
     from pathlib import Path
 
     bank = load_bank(Path(bank_path))
     return Task(
         dataset=MemoryDataset(
-            samples=build_samples(bank, samples=samples),
+            samples=build_samples(bank, samples=samples, question_ids=question_ids),
             name=f"{bank.version}-paraphrase",
             location=bank_path,
         ),

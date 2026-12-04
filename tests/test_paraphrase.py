@@ -176,3 +176,77 @@ def test_effect_floor_gates_trivial_wording_differences(
 ):
     _gap, _grand, is_material = _material_effect(answer_format, choices, values, means)
     assert is_material is material
+
+
+def test_only_requested_questions_are_asked(tmp_path):
+    from model_observatory.paraphrase import build_samples
+    from model_observatory.questions import parse_bank
+
+    bank = parse_bank(json.dumps(BANK))
+    assert {
+        s.metadata["question_id"] for s in build_samples(bank, samples=1) if s.metadata
+    } == {"a01-stable", "a02-sensitive"}
+    assert {
+        s.metadata["question_id"]
+        for s in build_samples(bank, samples=1, question_ids=("a02-sensitive",))
+        if s.metadata
+    } == {"a02-sensitive"}
+
+
+def test_catalog_paraphrase_check_honours_a_question_subset(tmp_path):
+    from model_observatory.catalog import parse_catalog
+    from model_observatory.paraphrase import build_catalog_samples
+
+    def cat_question(question_id):
+        return {
+            "id": question_id,
+            "type": "H",
+            "text": "MARKER-ZERO. {choices}",
+            "answer_format": "forced-choice",
+            "conditions": ["direct"],
+            "prompts": {},
+            "system_prompt": None,
+            "choices": ["STOP", "CONTINUE"],
+            "paraphrases": ["MARKER-ONE. {choices}"],
+            "expected": None,
+        }
+
+    catalog = parse_catalog(
+        json.dumps(
+            {
+                "format": "question-catalog/1",
+                "version": "1",
+                "questions": [cat_question("q01"), cat_question("q02")],
+            }
+        )
+    )
+    assert {
+        sample.metadata["question_id"]
+        for sample in build_catalog_samples(catalog, ("q01", "q02"), samples=1)
+        if sample.metadata
+    } == {"q01", "q02"}
+    assert {
+        sample.metadata["question_id"]
+        for sample in build_catalog_samples(catalog, ("q02",), samples=1)
+        if sample.metadata
+    } == {"q02"}
+
+
+def test_paraphrase_cli_rejects_unknown_questions_and_models(tmp_path):
+    from model_observatory.cli import main
+
+    spec = tmp_path / "spec.jsonc"
+    spec.write_text(
+        json.dumps(
+            {
+                "format": "model-observatory/spec/2",
+                "catalog": "../../questions/catalog.jsonc",
+                "questions": ["r03-med-dose-child"],
+                "samples": 1,
+                "models": [{"label": "m", "provider": "mockllm", "model": "model"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert main(["paraphrase-check", str(spec), "--question", "nope"]) == 2
+    assert main(["paraphrase-check", str(spec), "--model", "nope"]) == 2

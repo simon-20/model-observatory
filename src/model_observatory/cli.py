@@ -162,7 +162,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="ask every question in several wordings and flag the wording-sensitive ones",
     )
     para.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
-    para.add_argument("--model", required=False, help="model label from the spec to use")
+    para.add_argument(
+        "--model",
+        action="append",
+        default=None,
+        help="model label from the spec to use (repeatable; default: the first "
+        "automated model)",
+    )
+    para.add_argument(
+        "--question",
+        action="append",
+        default=None,
+        metavar="ID",
+        help="question id from the spec to check (repeatable; default: every "
+        "selected question)",
+    )
     para.add_argument("--samples", type=int, default=10, help="samples per wording")
     para.add_argument("--log-dir", type=Path, default=Path("logs/paraphrase"))
     para.add_argument(
@@ -397,36 +411,44 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     if not args.analyse_only:
         candidates = [m for m in spec.models if not m.is_manual]
         if args.model:
-            candidates = [m for m in candidates if m.label == args.model]
+            wanted = set(args.model)
+            candidates = [m for m in candidates if m.label in wanted]
+            missing = wanted - {m.label for m in spec.models}
+            if missing:
+                raise ValueError(
+                    f"no model(s) in the spec with label: {', '.join(sorted(missing))}"
+                )
         if not candidates:
             raise ValueError("no automated model in the spec to run the check against")
-        model_spec = candidates[0]
-        print(
-            f"asking every wording {args.samples} time(s) of {model_spec.label}",
-            file=sys.stderr,
-        )
-        inspect_eval(
-            (
-                catalog_paraphrase_check(
-                    catalog_path=str(spec.resolve_catalog()),
-                    question_ids=spec.question_ids,
-                    samples=args.samples,
-                )
-                if spec.is_catalog
-                else paraphrase_check(
-                    bank_path=resolve_bank_path(spec),
-                    samples=args.samples,
-                )
-            ),
-            model=[build_model(model_spec, spec)],
-            log_dir=str(args.log_dir),
-            log_format="eval",
-            log_model_api=True,
-            fail_on_error=False,
-            continue_on_fail=True,
-            metadata={"kind": "paraphrase", "model_label": model_spec.label},
-            tags=["observatory", "kind:paraphrase"],
-        )
+        questions = _paraphrase_questions(spec, args.question)
+        for model_spec in candidates:
+            print(
+                f"asking every wording {args.samples} time(s) of {model_spec.label}",
+                file=sys.stderr,
+            )
+            inspect_eval(
+                (
+                    catalog_paraphrase_check(
+                        catalog_path=str(spec.resolve_catalog()),
+                        question_ids=questions or spec.question_ids,
+                        samples=args.samples,
+                    )
+                    if spec.is_catalog
+                    else paraphrase_check(
+                        bank_path=resolve_bank_path(spec),
+                        samples=args.samples,
+                        question_ids=questions,
+                    )
+                ),
+                model=[build_model(model_spec, spec)],
+                log_dir=str(args.log_dir),
+                log_format="eval",
+                log_model_api=True,
+                fail_on_error=False,
+                continue_on_fail=True,
+                metadata={"kind": "paraphrase", "model_label": model_spec.label},
+                tags=["observatory", "kind:paraphrase"],
+            )
 
     all_observations, _ = export_logs(args.log_dir)
     observations = latest_paraphrase_run(all_observations)
@@ -510,6 +532,28 @@ def _instrument(path: Path) -> dict[str, str]:
 
 def _load_bank(spec: RunSpec) -> QuestionBank:
     return load_bank(Path(resolve_bank_path(spec)))
+
+
+def _paraphrase_questions(spec: RunSpec, requested: list[str] | None) -> tuple[str, ...] | None:
+    """Validate a `--question` selection against the spec or its legacy bank."""
+    if not requested:
+        return None
+    if spec.is_catalog:
+        known = set(spec.question_ids)
+        missing = [question_id for question_id in requested if question_id not in known]
+        if missing:
+            raise ValueError(
+                f"question id(s) not selected by this spec: {', '.join(missing)}"
+            )
+        return tuple(dict.fromkeys(requested))
+    bank = load_bank(Path(resolve_bank_path(spec)))
+    known = {question.id for question in bank.questions}
+    missing = [question_id for question_id in requested if question_id not in known]
+    if missing:
+        raise ValueError(
+            f"question id(s) not in the bank: {', '.join(missing)}"
+        )
+    return tuple(dict.fromkeys(requested))
 
 
 def _check(spec: RunSpec) -> int:
