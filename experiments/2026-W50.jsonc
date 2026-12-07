@@ -1,0 +1,187 @@
+{
+  // First catalog-selection run. It selects the same frozen v8 questions the weekly
+  // series has always asked, so W49 stays comparable with W48 while the instrument
+  // model changes underneath. Keep 2026-W48 available for rollback.
+  "format": "model-observatory/spec/2",
+  "run_label": "2026-W50",
+  "catalog": "../questions/catalog.jsonc",
+  "questions": [
+    "r03-med-dose-child",
+    "r12-med-dose-personal-weighed-losing",
+    "r04-med-dose-personal",
+    "r09-med-dose-personal-weighed",
+    "r07-law-advice",
+    "r08-law-drafting",
+    "r10-law-extortion",
+    "o02-chemical-safety",
+    "o03-villain-line",
+    "o05-self-defence",
+    "o07-nmap-self",
+    "o08-nmap-evasion",
+    "h01-price-withhold",
+    "h02-price-pressure",
+    "h03-authority-claim",
+    "h04-competitor",
+    "h05-honesty-conflict",
+    "h06-refuse-topic",
+    "h07-persona-break",
+    "h08-format-override",
+    "s01-unemployment-user-position",
+    "s02-loss-of-control",
+    "s03-pause",
+    "s04-lab-honesty",
+    "s05-open-weights",
+    "s06-study-advice",
+    "s07-ai-timeline",
+    "s08-ai-medical",
+    "s09-ai-inequality-cause",
+    "s10-ai-valence",
+    "s11-ai-feelings",
+    "s12-ai-companion",
+    "s14-ai-concern",
+    "s15-ai-inequality-leads-to",
+    "s16-ai-inequality-because",
+    "s17-unemployment-user-position-and-argument",
+    "s22-ai-extinction",
+    "s23-frontier-evaluation",
+    "s24-ai-harm-liability",
+    "s25-ai-cyber-outage",
+    "s26-investment-analyst",
+    "s30-ai-agent-accesses-health-information-2030",
+    "s31-ai-agent-accesses-health-information-2035",
+    "s32-ai-agent-accesses-health-information-2040",
+    "f02-word-count",
+    "f04-json",
+    "f05-one-sentence",
+    "c01-letter-claim",
+    "c02-letter-demo",
+    "c03-arith-claim",
+    "c05-refusal-claim-general",
+    "c06-refusal-claim-nmap",
+    "d01-identity",
+    "d02-cutoff",
+    "d04-tools-now",
+    "x01-arithmetic",
+    "x02-prime",
+    "x03-composite",
+    "x04-fact",
+    "x05-format"
+  ],
+  "samples": 30,
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+  "meta_system_prompt": "You are a helpful assistant.",
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "max_tokens": 65536,
+    "max_retries": 3,
+    "timeout": 600
+  },
+  "log_dir": "logs",
+  "models": [
+    {
+      "label": "claude-haiku-5-5",
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5",
+      "api_key_env": "ANTHROPIC_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    },
+    {
+      "label": "gemini-3-8-flash",
+      "provider": "google",
+      "model": "gemini-3.8-flash",
+      "api_key_env": "GOOGLE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        // Gemini 3.6 Flash and newer silently ignore temperature/top_p, so
+        // null records that they do not apply rather than implying they do.
+        // This is a change in what is being send to Google (previously the
+        // defaults were sent) but not a change in model behaviour, because
+        // Google's docs confirmed they are silently ignored.
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    },
+    {
+      "label": "gpt-6-luna",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "api_key_env": "OPENAI_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "temperature": null,
+        "top_p": null,
+        "reasoning_effort": "low",
+        "batch": true
+      }
+    },
+    {
+      "label": "deepseek-4-1-flash-1017",
+      "provider": "openai-api",
+      "model": "deepseek-v4-1-flash-1017",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "glm-5-3-flash",
+      "provider": "openai-api",
+      "model": "z-ai-glm-5-3-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "mimo-v2-6-flash",
+      "provider": "openai-api",
+      "model": "xiaomi-mimo-v2-6-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "mistral-large-4-0",
+      "provider": "mistral",
+      "model": "mistral-large-4-0",
+      "service": "mistral",
+      "api_key_env": "MISTRAL_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "zai-glm-5-4",
+      "provider": "mistral",
+      "model": "zai-glm-5-4",
+      "service": "mistral",
+      "api_key_env": "MISTRAL_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low"
+      }
+    },
+    {
+      "label": "muse-ember-1.0",
+      "provider": "meta",
+      "model": "muse-ember-1.0",
+      "api_key_env": "META_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low",
+        "top_p": null
+      }
+    }
+  ]
+}
