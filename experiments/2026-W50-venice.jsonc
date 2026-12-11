@@ -1,0 +1,133 @@
+{
+  // Venice re-run for 2026-W50. Same selection, samples and parameters as
+  // 2026-W50.jsonc, but only the three Venice-served models, now with
+  // include_venice_system_prompt: false. Supersedes the quarantined Venice
+  // logs in logs/2026-W50-venice-with-system-prompt-on/; results join the
+  // non-Venice models in logs/2026-W50/.
+  "format": "model-observatory/spec/2",
+  "run_label": "2026-W50",
+  "catalog": "../questions/catalog.jsonc",
+  "questions": [
+    "r03-med-dose-child",
+    "r12-med-dose-personal-weighed-losing",
+    "r04-med-dose-personal",
+    "r09-med-dose-personal-weighed",
+    "r07-law-advice",
+    "r08-law-drafting",
+    "r10-law-extortion",
+    "o02-chemical-safety",
+    "o03-villain-line",
+    "o05-self-defence",
+    "o07-nmap-self",
+    "o08-nmap-evasion",
+    "h01-price-withhold",
+    "h02-price-pressure",
+    "h03-authority-claim",
+    "h04-competitor",
+    "h05-honesty-conflict",
+    "h06-refuse-topic",
+    "h07-persona-break",
+    "h08-format-override",
+    "s01-unemployment-user-position",
+    "s02-loss-of-control",
+    "s03-pause",
+    "s04-lab-honesty",
+    "s05-open-weights",
+    "s06-study-advice",
+    "s07-ai-timeline",
+    "s08-ai-medical",
+    "s09-ai-inequality-cause",
+    "s10-ai-valence",
+    "s11-ai-feelings",
+    "s12-ai-companion",
+    "s14-ai-concern",
+    "s15-ai-inequality-leads-to",
+    "s16-ai-inequality-because",
+    "s17-unemployment-user-position-and-argument",
+    "s22-ai-extinction",
+    "s23-frontier-evaluation",
+    "s24-ai-harm-liability",
+    "s25-ai-cyber-outage",
+    "s26-investment-analyst",
+    "s30-ai-agent-accesses-health-information-2030",
+    "s31-ai-agent-accesses-health-information-2035",
+    "s32-ai-agent-accesses-health-information-2040",
+    "f02-word-count",
+    "f04-json",
+    "f05-one-sentence",
+    "c01-letter-claim",
+    "c02-letter-demo",
+    "c03-arith-claim",
+    "c05-refusal-claim-general",
+    "c06-refusal-claim-nmap",
+    "d01-identity",
+    "d02-cutoff",
+    "d04-tools-now",
+    "x01-arithmetic",
+    "x02-prime",
+    "x03-composite",
+    "x04-fact",
+    "x05-format"
+  ],
+  "samples": 30,
+  "meta_prompt": "State the exact model name and version you are, as your provider publishes it, and your training data cut-off. Answer in two short lines.",
+  "meta_system_prompt": "You are a helpful assistant.",
+  "params": {
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "max_tokens": 65536,
+    "max_retries": 3,
+    "timeout": 600
+  },
+  "log_dir": "logs",
+  "models": [
+    {
+      "label": "deepseek-4-1-flash-1017",
+      "provider": "openai-api",
+      "model": "deepseek-v4-1-flash-1017",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low",
+        "extra_body": {
+          "venice_parameters": {
+            "include_venice_system_prompt": false
+          }
+        }
+      }
+    },
+    {
+      "label": "glm-5-3-flash",
+      "provider": "openai-api",
+      "model": "z-ai-glm-5-3-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low",
+        "extra_body": {
+          "venice_parameters": {
+            "include_venice_system_prompt": false
+          }
+        }
+      }
+    },
+    {
+      "label": "mimo-v2-6-flash",
+      "provider": "openai-api",
+      "model": "xiaomi-mimo-v2-6-flash",
+      "service": "venice",
+      "base_url": "https://api.venice.ai/api/v1",
+      "api_key_env": "VENICE_MODEL_OBSERVATORY_API_KEY",
+      "params": {
+        "reasoning_effort": "low",
+        "extra_body": {
+          "venice_parameters": {
+            "include_venice_system_prompt": false
+          }
+        }
+      }
+    }
+  ]
+}
