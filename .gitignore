@@ -22,8 +22,11 @@ runs/
 # Inspect logs. Working output, not the dataset: a `.eval` is a zstd-compressed
 # archive that git cannot pack or delta, so committing one costs its full size
 # forever (~8.6 MB per model-week, ~3.9 GB/year at 9 models). The archives are
-# kept externally; the committable projection of them is dataset/ — see
-# dataset/README.md.
+# kept externally
 logs/
 
+# The flattened exports, also not commited.
+dataset/
+
 /docs/scratch/
+

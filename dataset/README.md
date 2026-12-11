@@ -1,6 +1,6 @@
 # Dataset
 
-The committed record of every collection run, one gzipped JSONL file per model
+The flattened record of every collection run, one gzipped JSONL file per model
 per run:
 
 ```
@@ -71,8 +71,3 @@ The `.eval` logs under `logs/` remain authoritative and are never edited. They
 hold the full wire payloads and every retry attempt, including failed ones that
 no observation row represents. Archive them per run and record the checksum
 alongside the dataset.
-
-Re-exporting an archived run would replace its committed file with a new
-projection (for example v2 rows replaced by v3). `export` therefore refuses to
-overwrite an existing dataset file unless given `--replace`; use a separate root
-or an explicit replacement when that is what you mean.
