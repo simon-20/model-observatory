@@ -41,6 +41,11 @@ class ExportSummary:
     unexpected_observations: int
     duplicate_observations: int
     missing_prompt_hashes: int = 0
+    #: Venice calls that did not send `include_venice_system_prompt: false` in the
+    #: request body. Venice then prepends its own system prompt server-side, which the
+    #: response does not show, so the rows are a different instrument and must not be
+    #: analysed. Counted from the logged request, which is the only place it appears.
+    venice_system_prompt_unset: int = 0
 
     @property
     def acceptance_errors(self) -> int:
@@ -51,6 +56,7 @@ class ExportSummary:
             + self.unexpected_observations
             + self.duplicate_observations
             + self.missing_prompt_hashes
+            + self.venice_system_prompt_unset
         )
 
     @property
@@ -86,10 +92,13 @@ def export_logs(
     missing_prompt_hashes = 0
     seen: Counter[tuple[str, str, str]] = Counter()
 
+    venice_system_prompt_unset = 0
     for info in infos:
         log = read_eval_log(info.name, resolve_attachments=True)
         if log.status != "success" or log.error is not None:
             failed_logs += 1
+        if _venice_system_prompt_unset(log):
+            venice_system_prompt_unset += 1
 
         actual_ids = [str(sample.id) for sample in (log.samples or [])]
         expected_ids = _dataset_sample_ids(log)
@@ -137,7 +146,38 @@ def export_logs(
         unexpected_observations=unexpected_observations,
         duplicate_observations=sum(count - 1 for count in seen.values() if count > 1),
         missing_prompt_hashes=missing_prompt_hashes,
+        venice_system_prompt_unset=venice_system_prompt_unset,
     )
+
+
+def _venice_system_prompt_unset(log: EvalLog) -> bool:
+    """True if any request in this log went to Venice without opting out.
+
+    Venice prepends its own system prompt unless the caller sends
+    `venice_parameters.include_venice_system_prompt: false`. The response does not
+    report it, so a log can look clean and still be a different instrument — this
+    reads the logged request, which is the only evidence, and refuses the log rather
+    than letting it into an analysis export.
+
+    A log that is not Venice at all returns False: the check is about one provider's
+    server-side injection, not a general property of requests.
+    """
+    base_url = str((log.eval.model_base_url or "")).lower()
+    model = str(log.eval.model or "").lower()
+    if "venice" not in base_url and "venice" not in model:
+        return False
+    for sample in log.samples or []:
+        for event in sample.events or []:
+            if not isinstance(event, ModelEvent) or event.call is None:
+                continue
+            request = event.call.request
+            body = request.get("extra_body") if isinstance(request, dict) else None
+            params = body.get("venice_parameters") if isinstance(body, dict) else None
+            if not isinstance(params, dict):
+                return True
+            if params.get("include_venice_system_prompt") is not False:
+                return True
+    return False
 
 
 def _dataset_sample_ids(log: EvalLog) -> set[str]:

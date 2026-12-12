@@ -993,6 +993,14 @@ def _export(
             "within the same run and model",
             file=sys.stderr,
         )
+    if summary.venice_system_prompt_unset:
+        print(
+            f"ERROR: {summary.venice_system_prompt_unset} Venice log(s) did not send "
+            "venice_parameters.include_venice_system_prompt=false, so Venice prepended "
+            "its own system prompt and the rows are not comparable. Re-collect with the "
+            "opt-out, or move those logs out of this directory.",
+            file=sys.stderr,
+        )
     if summary.empty_responses or summary.truncated:
         health: dict[str, list[int]] = {}
         for obs in observations:
