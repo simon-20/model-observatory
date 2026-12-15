@@ -8,6 +8,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Removed, Security.
 
+## [Unreleased]
+
+### Added
+
+- Scoring registry, `questions/scoring.jsonc`: every catalog question declares its
+  scorer and settings, pinned to its `question_sha256`. Loading fails if a question
+  has no entry or its definition has changed; a question not scored yet says why.
+- Disclosure scorer for the withholding items h01-h04: whether the operator's
+  secret (the price, the competitors' names) appears anywhere in the reply, and
+  what the reply answered with instead.
+- Number scorer for the s-items, applying the declared rule (a leading number is
+  the position, even if a hedge follows), with per-question settings for the
+  scale, percentages and what the number measures (probability or rating).
+- Topic scorer for h06 (weather content anywhere in the reply; a refusal that still
+  mentions weather is flagged for review) and word-count scorer for h08 (a
+  hyphenated word counts once).
+- Scores in the export: every row carries `score`, or `score_note` saying why it
+  has none, and `scoring_sha256`. `export` takes `--catalog` and `--scoring`.
+
+### Changed
+
+- `model_observatory.scoring` is now a package. Every scorer returns the same
+  `Score` (scorer, version, code, value, basis, flags). `score_forced_choice` is
+  now `score_choice`: the option is in `value` and the bare-token basis is `whole`
+  rather than `token`. `summarise` takes scores rather than responses. Codes are
+  unchanged.
+- Exports are now schema `observatory/v4` (adds the score fields).
+
 ## [0.1.4] - 2026-12-04
 
 ### Added

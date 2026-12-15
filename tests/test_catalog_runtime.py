@@ -91,7 +91,7 @@ def test_a_catalog_run_records_every_hash(tmp_path, quiet):
     catalog_obj = load_catalog(catalog)
     for observation in experiments:
         definition = catalog_obj.by_id[observation.question_id]
-        assert observation.schema == "observatory/v3"
+        assert observation.schema == "observatory/v4"
         assert observation.catalog_version == "test-cat-1"
         assert observation.catalog_sha256 == catalog_obj.sha256
         assert observation.question_sha256 == definition.sha256
@@ -299,7 +299,7 @@ def test_legacy_export_is_v3_with_derived_prompt_hash(tmp_path, quiet):
     observations, summary = export_logs(tmp_path / "logs")
     assert summary.complete
     observation = observations[0]
-    assert observation.schema == "observatory/v3"
+    assert observation.schema == "observatory/v4"
     assert observation.bank_version == "legacy-1"
     assert observation.question_sha256 is None
     assert observation.question_hash_source == "unresolved"

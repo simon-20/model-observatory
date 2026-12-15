@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -56,13 +57,14 @@ from model_observatory.paraphrase import (
     paraphrase_check,
 )
 from model_observatory.questions import QuestionBank, QuestionError, load_bank
-from model_observatory.records import EXPORT_TIERS, write_dataset, write_jsonl
+from model_observatory.records import EXPORT_TIERS, Observation, write_dataset, write_jsonl
 from model_observatory.runner import (
     default_run_label,
     load_selection,
     run_collection,
     validate_keys,
 )
+from model_observatory.scoring import Registry, ScoringError, load_registry
 from model_observatory.task import catalog_expected_cells, expected_cells, resolve_bank_path
 
 
@@ -140,6 +142,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="FILE",
         help="join legacy rows to catalog identity using this pinned map",
+    )
+    export.add_argument(
+        "--catalog",
+        type=Path,
+        default=Path("questions/catalog.jsonc"),
+        metavar="FILE",
+        help="the question catalog the scoring registry is checked against",
+    )
+    export.add_argument(
+        "--scoring",
+        type=Path,
+        default=Path("questions/scoring.jsonc"),
+        metavar="FILE",
+        help="the scoring registry used to score every row",
     )
 
     diff = subparsers.add_parser(
@@ -284,7 +300,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "export":
             return _export(
-                args.log_dir, args.output, args.tier, args.dataset, args.replace, args.legacy_map
+                args.log_dir,
+                args.output,
+                args.tier,
+                args.dataset,
+                args.replace,
+                args.legacy_map,
+                args.catalog,
+                args.scoring,
             )
         if args.command == "catalog-diff":
             return _catalog_diff(args.before, args.after)
@@ -918,6 +941,26 @@ def _run(spec: RunSpec, log_dir: Path | None, only: list[str] | None) -> int:
     return 0 if summary.complete else 1
 
 
+def _load_scoring(catalog: Path, scoring: Path) -> Registry:
+    for path, flag in ((catalog, "--catalog"), (scoring, "--scoring")):
+        if not path.is_file():
+            raise ScoringError(f"{path} not found: run from the repository root or pass {flag}")
+    return load_registry(scoring, load_catalog(catalog))
+
+
+def _report_scores(observations: list[Observation]) -> None:
+    scored = sum(1 for o in observations if o.score is not None)
+    unscored = Counter(o.score_note for o in observations if o.score is None)
+    by_decision = sum(n for note, n in unscored.items() if str(note).startswith("unscored"))
+    print(
+        f"scores: {scored} row(s) scored, {by_decision} unscored by decision, "
+        f"{sum(unscored.values()) - by_decision} not scored",
+        file=sys.stderr,
+    )
+    for note, count in unscored.most_common():
+        if str(note).startswith("not scored") and "identity call" not in str(note):
+            print(f"  {count} row(s) {note}", file=sys.stderr)
+
 def _export(
     log_dir: Path,
     output: Path | None,
@@ -925,7 +968,10 @@ def _export(
     dataset: Path | None,
     replace: bool = False,
     legacy_map: Path | None = None,
+    catalog: Path = Path("questions/catalog.jsonc"),
+    scoring: Path = Path("questions/scoring.jsonc"),
 ) -> int:
+    registry = _load_scoring(catalog, scoring)
     if legacy_map is not None:
         from model_observatory.compat import load_legacy_map
 
@@ -933,6 +979,8 @@ def _export(
     else:
         observations, summary = export_logs(log_dir)
     tier = tier or ("analysis" if dataset else "full")
+    observations = [registry.attach(observation) for observation in observations]
+    _report_scores(observations)
 
     if summary.missing_prompt_hashes:
         print(

@@ -24,7 +24,7 @@ import dataclasses
 import json
 from typing import Any
 
-SCHEMA = "observatory/v3"
+SCHEMA = "observatory/v4"
 
 #: Export tiers. `full` is every byte, and is what gets archived externally.
 #: `analysis` is what is small enough to commit: it drops only material that is
@@ -111,6 +111,10 @@ class Observation:
     selection_sha256: str | None = None
     question_hash_source: str | None = None  # catalog | legacy_v8_join | unresolved
     scoring_version: str | None = None
+    # --- score (v4): written at export from questions/scoring.jsonc ----------
+    score: dict[str, Any] | None = None  # the scorer's Score, as plain data
+    score_note: str | None = None  # why `score` is null, when it is
+    scoring_sha256: str | None = None  # of the registry file that scored this row
     schema: str = SCHEMA
 
     def project(self, tier: str = "full") -> dict[str, Any]:

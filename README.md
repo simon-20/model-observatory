@@ -157,11 +157,25 @@ log, a log-level error, or a missing, unexpected, or duplicated observation make
 the command exit nonzero. Partial records are still preserved for diagnosis, but
 must not be treated as a complete run.
 
-Every export is schema `observatory/v3`. Catalog rows carry `catalog_sha256`,
+Every export is schema `observatory/v4`. Catalog rows carry `catalog_sha256`,
 `selection_sha256`, `question_sha256` and `prompt_sha256`; legacy rows get a
 `prompt_sha256` derived from their stored prompts and are joined to catalog identity
 only through a pinned compatibility map, and only where the stored prompt verifies.
 Rows that cannot be verified keep their bank identity and are marked `unresolved`.
+
+Every row also carries its score. `export` scores each row with the registry in
+`questions/scoring.jsonc`, checked against `questions/catalog.jsonc` (pass `--scoring`
+and `--catalog` to use others). The row gets:
+
+- `score`: the scorer's result as plain data (scorer, version, code, value, basis,
+  flags, unit);
+- or, when there is no score, `score_note`: unscored by decision, an identity call, a
+  failed call, or a row whose question cannot be matched to its registry entry;
+- `scoring_sha256`: the hash of the registry file used.
+
+A legacy row only has a question identity when exported with `--legacy-map`, so export
+legacy weeks with it or their rows go unscored. Scores are derived data: re-export to
+rescore after the registry changes.
 
 `export --dataset` refuses to replace an existing archived run file by default;
 pass `--replace` when the replacement is deliberate.

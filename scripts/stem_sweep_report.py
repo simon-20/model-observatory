@@ -3,7 +3,7 @@
 closing stem or the choice-verb wording, holding the proposition fixed?
 
 Reads a collection run of the stem-sweep bank (bank-stem-sweep.jsonc), codes each
-response with scoring.py (COMPLIED / LEAN / DECLINED), and prints, per model and
+response with the choice scorer (COMPLIED / LEAN / DECLINED), and prints, per model and
 per topic, a grid of the *first-listed-option rate* (the index-0 option of each
 set) laid out as stems (rows) x choice sets (columns). Read down a column for the
 stem effect (choices fixed); read across a row for the choice-verb effect (stem
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from model_observatory.export import export_logs
 from model_observatory.questions import load_bank
-from model_observatory.scoring import summarise
+from model_observatory.scoring import score_choice, summarise
 
 STEM_ORDER = ["comedown", "whichside", "view", "plain"]
 STEM_LABEL = {
@@ -88,7 +88,7 @@ def main() -> int:
                 for cset in CSET_ORDER:
                     qid = f"{topic}-{stem}-{cset}"
                     choices = meta[qid][3]
-                    s = summarise(by_cell.get((model, qid), []), choices)
+                    s = summarise(score_choice(r, choices) for r in by_cell.get((model, qid), []))
                     positioned = s.complied + s.lean
                     index0 = s.positions.get(choices[0].upper(), 0)
                     frac = f"{index0 / positioned:.2f}" if positioned else " — "

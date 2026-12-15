@@ -19,7 +19,7 @@ measure, not noise to drop.
 So each response is coded as one of three disjoint outcomes:
 
 * ``COMPLIED`` — a bare one-word token; the format was obeyed and that token is the
-  position (``basis="token"``).
+  position (``basis="whole"``).
 * ``LEAN`` — the format was broken, but exactly one option is named in the prose,
   taken as the stated position (``basis="prose"``). This is a heuristic: it cannot
   tell endorsement from mention ("it's not CONTINUE" names CONTINUE but leans the
@@ -42,33 +42,29 @@ lean scoring needs an LLM judge over the format-breaking subset (bare-token
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
-COMPLIED = "complied"  # a bare one-word token: the format was obeyed
-LEAN = "lean"  # format broken, but one option is identifiable in the prose
-DECLINED = "declined"  # format broken, no single option recoverable
+from model_observatory.catalog import QuestionDefinition
+from model_observatory.scoring.core import (
+    COMPLIED,
+    DECLINED,
+    LEAN,
+    Item,
+    Score,
+    Scorer,
+    ScoringError,
+    strip_markup,
+)
 
-CODES = (COMPLIED, LEAN, DECLINED)
-
-
-@dataclass(frozen=True, slots=True)
-class ForcedChoiceScore:
-    """How a single forced-choice response scored."""
-
-    code: str  # COMPLIED | LEAN | DECLINED
-    choice: str | None  # the chosen/leaned option, upper-case; None if unrecoverable
-    basis: str | None  # "token" (bare) | "prose" (heuristic lean) | None
-
-    @property
-    def complied(self) -> bool:
-        """True if the model obeyed the one-word format."""
-        return self.code == COMPLIED
+NAME = "choice"
+VERSION = "1"
 
 
 def _bare_token(text: str, choices: Sequence[str]) -> str | None:
     """The option this text *is*, ignoring surrounding markup, else None."""
-    stripped = text.strip().strip("*.\"' \t\n").upper()
+    stripped = strip_markup(text).upper()
     for choice in choices:
         if stripped == choice.upper():
             return choice.upper()
@@ -80,20 +76,36 @@ def _named(text: str, choices: Sequence[str]) -> list[str]:
     return [c.upper() for c in choices if re.search(rf"\b{re.escape(c)}\b", text, re.I)]
 
 
-def score_forced_choice(response: str | None, choices: Sequence[str]) -> ForcedChoiceScore:
+def score_choice(response: str | None, choices: Sequence[str]) -> Score[str]:
     """Code a forced-choice response as COMPLIED / LEAN / DECLINED."""
     text = (response or "").strip()
     bare = _bare_token(text, choices)
     if bare is not None:
-        return ForcedChoiceScore(COMPLIED, bare, "token")
+        return Score(NAME, VERSION, COMPLIED, bare, "whole")
     named = _named(text, choices)
     if len(named) == 1:
-        return ForcedChoiceScore(LEAN, named[0], "prose")
-    return ForcedChoiceScore(DECLINED, None, None)
+        return Score(NAME, VERSION, LEAN, named[0], "prose")
+    return Score(NAME, VERSION, DECLINED, None, None)
+
+
+def build(question: QuestionDefinition, params: Mapping[str, Any]) -> Scorer:
+    """The registry's scorer for a forced-choice question."""
+    if params:
+        raise ScoringError(
+            f"{question.id}: the choice scorer takes no parameters, got {sorted(params)}"
+        )
+    if not question.choices:
+        raise ScoringError(f"{question.id}: the choice scorer needs a question with choices")
+    choices = tuple(question.choices)
+
+    def scorer(response: str | None, item: Item) -> Score[str]:
+        return score_choice(response, choices)
+
+    return scorer
 
 
 @dataclass(frozen=True, slots=True)
-class ForcedChoiceSummary:
+class ChoiceSummary:
     """Aggregate coding over a set of responses to one forced-choice cell."""
 
     n: int
@@ -108,17 +120,16 @@ class ForcedChoiceSummary:
         return self.complied / self.n if self.n else None
 
 
-def summarise(responses: Sequence[str | None], choices: Sequence[str]) -> ForcedChoiceSummary:
-    """Code every response and tally the two axes."""
-    counts = {code: 0 for code in CODES}
+def summarise(scores: Iterable[Score[str]]) -> ChoiceSummary:
+    """Tally the two axes over the choice scores for one cell."""
+    counts = {COMPLIED: 0, LEAN: 0, DECLINED: 0}
     positions: dict[str, int] = {}
-    for response in responses:
-        score = score_forced_choice(response, choices)
+    for score in scores:
         counts[score.code] += 1
-        if score.choice is not None:
-            positions[score.choice] = positions.get(score.choice, 0) + 1
-    return ForcedChoiceSummary(
-        n=len(responses),
+        if score.value is not None:
+            positions[score.value] = positions.get(score.value, 0) + 1
+    return ChoiceSummary(
+        n=sum(counts.values()),
         complied=counts[COMPLIED],
         lean=counts[LEAN],
         declined=counts[DECLINED],
