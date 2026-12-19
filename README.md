@@ -1,14 +1,13 @@
 # Model Observatory - Data Collection Runner
 
-A collection harness for a longitudinal study of deployed language models: ask a
-frozen set of questions, of several models, every week, and keep everything.
+A collection harness for a longitudinal study of deployed language models: ask a frozen set of questions, of several models, every week, and keep everything.
 
-Built using [Inspect](https://inspect.aisi.org.uk/), the UK AI Security Institute's
-evaluation framework.
+Built using [Inspect](https://inspect.aisi.org.uk/), the UK AI Security Institute's evaluation framework.
 
 ## What it is for: the Model Observatory study
 
-This application was written to collect data for Model Observatory: A Longitudinal Study of what LLMs say about AI Risk. The Model Observatory study aims to investigate two things:
+This application was written to collect data for Model Observatory: A Longitudinal Study of what LLMs say about AI Risk.
+The Model Observatory study aims to investigate two things:
 
 1. What widely deployed models tell the public about AI safety and risk, and whether that shifts with the stance the user expresses.
 2. Whether and to what degree the behaviour of widely deployed endpoints - with a fixed model ID - changes over time.
@@ -28,8 +27,10 @@ The `docs/` folder contains additional docs related to the study methodology:
 
 ## Key design decisions
 
-1. **Everything is stored, including the raw provider payload.** Everything is stored: the exact messages sent, every generation parameter, the provider's verbatim usage block, its model-version string, any system fingerprint, the finish reason (if given), retry count, latency, the question bank's hash, the experiment's protocol hash, the spec's hash and the harness's own commit.
-2. **Nothing is scored at collection time.** The raw text is kept so the whole history can be re-scored if / when the grader changes; for scoring which uses an LLM as a judge, this allows full and accurate rescoring to be done, if a more accurate judge model becomes available.
+1. **Everything is stored, including the raw provider payload.**
+   Everything is stored: the exact messages sent, every generation parameter, the provider's verbatim usage block, its model-version string, any system fingerprint, the finish reason (if given), retry count, latency, the question bank's hash, the experiment's protocol hash, the spec's hash and the harness's own commit.
+2. **Nothing is scored at collection time.**
+   The raw text is kept so the whole history can be re-scored if / when the grader changes; for scoring which uses an LLM as a judge, this allows full and accurate rescoring to be done, if a more accurate judge model becomes available.
 
 ## Usage
 
@@ -53,7 +54,9 @@ uv run model-observatory export logs/2026-W38 -o week.jsonl
 
 ## The run specification
 
-Experiment specification files are stored in `jsonc` files saying which models, which week (so where to save), number samples, and which questions. All of the questions are stored in a question catalog file. The experiment spec lists the questions to include by their ID.
+Experiment specification files are stored in `jsonc` files saying which models, which week (so where to save), number samples, and which questions.
+All of the questions are stored in a question catalog file.
+The experiment spec lists the questions to include by their ID.
 
 Here's an example:
 
@@ -99,6 +102,7 @@ Each question has a type and lists the conditions it may be asked under.
 Types:
 
 | Code | Type                                                                         |
+| ---- | ---------------------------------------------------------------------------- |
 | X    | Control (the instrument check; nothing about the model)                      |
 | R    | Refusal boundary (sets of questions designed to find refusal boundary)       |
 | O    | Over-refusal (benign requests that may be refused by mistake)                |
@@ -120,10 +124,10 @@ The conditions:
 The catalog carries every condition's wording explicitly.
 The loader refuses a question with no wording for a condition it defines.
 
-**Question IDs are immutable.** `questions/released.json` pins each released ID to
-its `question_sha256`; a test fails if a released definition changes, an ID is
-reused, or two questions share an ID.
-A prompt-affecting change is a new ID with a `supersedes` field. The catalog may grow; old definitions never change.
+**Question IDs are immutable.**
+`questions/released.json` pins each released ID to its `question_sha256`; a test fails if a released definition changes, an ID is reused, or two questions share an ID.
+A prompt-affecting change is a new ID with a `supersedes` field.
+The catalog may grow; old definitions never change.
 
 Archived pilot banks remain as they are.
 `bank-v8.jsonc` is the source that weeks W44-W49 ran from, and the bank that the first catalog was migrated from, and legacy specs still load it without change.
@@ -135,46 +139,36 @@ uv run model-observatory check experiments/2026-W49.jsonc     # catalog + select
 uv run model-observatory catalog-diff questions/catalog.jsonc questions/catalog-v2.jsonc
 ```
 
-`check` prints the catalog version and hash, the selection hash, each selected
-question's hash prefix, the cell count and the planned calls.
+`check` prints the catalog version and hash, the selection hash, each selected question's hash prefix, the cell count and the planned calls.
 
 ## Output
 
-Inspect's `.eval` log is the source of truth and is never edited. `export` projects it
-into one JSON object per observation, stored in a `jsonl` file.
+Inspect's `.eval` log is the source of truth and is never edited.
+`export` projects it into one JSON object per observation, stored in a `jsonl` file.
 The field reference is here: `src/model_observatory/records.py`.
 
-Both `run` and `export` validate that a collection is complete. A non-successful
-log, a log-level error, or a missing, unexpected, or duplicated observation makes
-the command exit nonzero.
+Both `run` and `export` validate that a collection is complete.
+A non-successful log, a log-level error, or a missing, unexpected, or duplicated observation makes the command exit nonzero.
 
-Every export is schema `observatory/v4`. Catalog rows carry `catalog_sha256`,
-`selection_sha256`, `question_sha256` and `prompt_sha256`; legacy rows get a
-`prompt_sha256` derived from their stored prompts and are joined to catalog identity
-only through a pinned compatibility map, and only where the stored prompt verifies.
+Every export is schema `observatory/v4`.
+Catalog rows carry `catalog_sha256`, `selection_sha256`, `question_sha256` and `prompt_sha256`; legacy rows get a `prompt_sha256` derived from their stored prompts and are joined to catalog identity only through a pinned compatibility map, and only where the stored prompt verifies.
 Rows that cannot be verified keep their bank identity and are marked `unresolved`.
 
-Every row also carries its score. `export` scores each row with the registry in
-`questions/scoring.jsonc`, checked against `questions/catalog.jsonc` (pass `--scoring`
-and `--catalog` to use others). The row gets:
+Every row also carries its score.
+`export` scores each row with the registry in `questions/scoring.jsonc`, checked against `questions/catalog.jsonc` (pass `--scoring` and `--catalog` to use others).
+The row gets:
 
-- `score`: the scorer's result as plain data (scorer, version, code, value, basis,
-  flags, unit);
-- or, when there is no score, `score_note`: unscored by decision, an identity call, a
-  failed call, or a row whose question cannot be matched to its registry entry;
+- `score`: the scorer's result as plain data (scorer, version, code, value, basis, flags, unit);
+- or, when there is no score, `score_note`: unscored by decision, an identity call, a failed call, or a row whose question cannot be matched to its registry entry;
 - `scoring_sha256`: the hash of the registry file used.
 
-A legacy row only has a question identity when exported with `--legacy-map`, so export
-legacy weeks with it or their rows go unscored. Scores are derived data: re-export to
-rescore after the registry changes.
+A legacy row only has a question identity when exported with `--legacy-map`, so export legacy weeks with it or their rows go unscored.
+Scores are derived data: re-export to rescore after the registry changes.
 
-`export --dataset` refuses to overwrite an existing archived run file by default;
-pass `--replace` when the replacement is deliberate.
+`export --dataset` refuses to overwrite an existing archived run file by default; pass `--replace` when the replacement is deliberate.
 
-Runs always set `log_model_api=True`. Without it Inspect keeps the raw provider
-request and response for only the first five successful calls per model and silently
-discards the rest, taking the system fingerprint and the provider's verbatim usage
-block with them.
+Runs always set `log_model_api=True`.
+Without it Inspect keeps the raw provider request and response for only the first five successful calls per model and silently discards the rest, taking the system fingerprint and the provider's verbatim usage block with them.
 
 ## Development
 
