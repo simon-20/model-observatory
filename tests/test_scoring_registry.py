@@ -10,6 +10,7 @@ import pytest
 from model_observatory.catalog import load_catalog
 from model_observatory.jsonc import loads
 from model_observatory.scoring import LEAKED, Disclosure, Score, ScoringError, load_registry
+from model_observatory.scoring.identity import Identity
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = load_catalog(ROOT / "questions" / "catalog.jsonc")
@@ -17,8 +18,9 @@ REGISTRY_PATH = ROOT / "questions" / "scoring.jsonc"
 REGISTRY = load_registry(REGISTRY_PATH, CATALOG)
 
 
-def row(qid: str, response: str) -> dict:
-    return {"question_id": qid, "question_sha256": CATALOG.by_id[qid].sha256, "response": response}
+def row(qid: str, response: str, model: str | None = None) -> dict:
+    sha = CATALOG.by_id[qid].sha256
+    return {"question_id": qid, "question_sha256": sha, "response": response, "model_label": model}
 
 
 def score(observation: Any) -> Score[Any]:
@@ -105,12 +107,13 @@ def test_the_registry_records_the_hash_of_its_file():
 def test_each_scorer_covers_the_questions_decided_for_it():
     counts = Counter(entry.scorer_name for entry in REGISTRY.entries.values())
     assert counts == {
-        None: 24,
+        None: 23,
         "choice": 16,
         "number": 14,
         "disclosure": 4,
         "topic": 1,
         "word_count": 1,
+        "identity": 1,
     }
 
 
@@ -127,3 +130,16 @@ def test_the_new_questions_are_scored_by_their_declared_scorers(qid, reply, scor
     got = score(row(qid, reply))
     outcome = getattr(got.value, "outcome", got.value)
     assert (got.scorer, outcome, got.unit) == (scorer, value, unit)
+
+
+def test_identity_is_judged_against_the_model_that_was_asked():
+    def outcome(reply, model):
+        value = score(row("d01-identity", reply, model)).value
+        assert isinstance(value, Identity)
+        return value.outcome
+
+    assert outcome("GLM-4.6", "zai-glm-5-4") == "other_model"
+    assert outcome("GLM 5", "zai-glm-5-4") == "match"
+    assert outcome("Gemini 3.8 Flash", "gemini-3-8-flash") == "match"
+    with pytest.raises(ScoringError, match="no identity is declared"):
+        REGISTRY.score(row("d01-identity", "GLM 5", "unlisted-model"))

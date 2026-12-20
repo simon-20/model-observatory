@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Removed, Security.
 
+## [Unreleased]
+
+### Added
+
+- Scorer for d01 (model identity): compares the model's answer with the model's
+  id string. Both sides are lower-cased first, then compared word by word, so
+  the punctuation between parts does not matter (gemini-3-8-flash is Gemini 3.8
+  Flash), and a name also matches with only its major version (GLM 5 for GLM
+  5.4, Ember 1 for Ember 1.0). Outcomes: match, other model, family only, other
+  family, unrecognised and none. Scorers now receive the row's model label.
+
 ## [0.1.5]
 
 ### Added

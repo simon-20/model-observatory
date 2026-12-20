@@ -79,6 +79,7 @@ class Item:
 
     question_id: str
     expected: str | None = None  # the checkable answer for this sample, if it has one
+    model: str | None = None  # the label of the model that was asked
 
 
 class Scorer(Protocol):

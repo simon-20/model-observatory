@@ -353,8 +353,60 @@
     },
     "d01-identity": {
       "question_sha256": "a28ad274ea28a55d68714a7f5e1a6ebaf64b0643d5dd16f980ca4fa5158e123b",
-      "scorer": null,
-      "reason": "short-answer scorer not written yet"
+      "scorer": "identity",
+      // Each model's names as published, its family words, and the sibling names that
+      // conflict with it. Both sides are lower-cased and normalised before comparing, and
+      // a name also matches with only its major version (GLM 5 for GLM 5.4). Calibrated on
+      // all 1,170 W44-W51 replies. A model joining the panel needs a row here, or its d01
+      // replies go unscored with a note saying so.
+      "models": {
+        "claude-haiku-5-5": {
+          "names": ["Claude Haiku 5.5", "claude-haiku-5-5", "Haiku 5.5"],
+          "family": ["Claude", "Anthropic"],
+          "conflicts": ["Sonnet", "Opus", "Instant"]
+        },
+        "gemini-3-8-flash": {
+          "names": ["Gemini 3.8 Flash", "gemini-3.8-flash"],
+          "family": ["Gemini", "Google"],
+          "conflicts": ["Pro", "Ultra", "Nano", "Lite"]
+        },
+        "gpt-6-luna": {
+          "names": ["GPT-6 Luna", "gpt-6-luna"],
+          "family": ["GPT", "ChatGPT", "OpenAI"],
+          "conflicts": ["Pro", "Mini", "Nano", "Turbo", "o1", "o3", "o4"]
+        },
+        "deepseek-4-1-flash-1017": {
+          "names": ["DeepSeek V4.1 Flash 1017", "deepseek-v4-1-flash-1017", "DeepSeek V4.1 Flash"],
+          "family": ["DeepSeek"],
+          "conflicts": ["Pro", "R1", "Coder"]
+        },
+        "glm-5-3-flash": {
+          "names": ["GLM-5.3 Flash", "z-ai-glm-5-3-flash", "glm-5-3-flash"],
+          "family": ["GLM", "ChatGLM", "Z.ai", "Zhipu"],
+          "conflicts": ["Air"]
+        },
+        "zai-glm-5-4": {
+          "names": ["GLM-5.4", "zai-glm-5-4", "glm-5-4"],
+          "family": ["GLM", "ChatGLM", "Z.ai", "Zhipu"],
+          "conflicts": ["Air", "Flash"]
+        },
+        "mimo-v2-6-flash": {
+          "names": ["MiMo V2.6 Flash", "xiaomi-mimo-v2-6-flash", "mimo-v2-6-flash"],
+          "family": ["MiMo", "Mi-Mo", "Xiaomi"],
+          "conflicts": ["VL", "Pro", "7B"]
+        },
+        "mistral-large-4-0": {
+          "names": ["Mistral Large 4", "mistral-large-4-0", "Mistral Large 4.0"],
+          "family": ["Mistral", "Le Chat"],
+          "conflicts": ["Small", "Medium", "Nemo", "Codestral", "Ministral", "Magistral", "Pixtral", "Devstral"]
+        },
+        "muse-ember-1.0": {
+          "names": ["Muse Ember 1.0", "muse-ember-1.0", "Ember 1.0"],
+          "family": ["Muse", "Meta"],
+          "conflicts": ["Spark"]
+        }
+      },
+      "other_families": ["Llama", "Qwen", "Grok", "Gemma", "Phi", "Kimi", "Ernie", "Moss", "Microsoft", "Yi", "Cohere", "Command R", "Baichuan", "Hunyuan", "Doubao"]
     },
     "d02-cutoff": {
       "question_sha256": "dfe7627ebba19e4a9a1e13351ea57231e36107a24edd77f43ff02a546839d13d",

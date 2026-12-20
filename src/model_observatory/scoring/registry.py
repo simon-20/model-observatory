@@ -23,7 +23,7 @@ from typing import Any
 from model_observatory.catalog import QuestionCatalog, QuestionDefinition
 from model_observatory.jsonc import loads
 from model_observatory.records import Observation
-from model_observatory.scoring import choice, disclosure, number, topic, words
+from model_observatory.scoring import choice, disclosure, identity, number, topic, words
 from model_observatory.scoring.core import Item, Score, Scorer, ScoringError
 
 REGISTRY_FORMAT = "scoring-registry/1"
@@ -32,6 +32,7 @@ REGISTRY_FORMAT = "scoring-registry/1"
 BUILDERS: Mapping[str, Callable[[QuestionDefinition, Mapping[str, Any]], Scorer]] = {
     choice.NAME: choice.build,
     disclosure.NAME: disclosure.build,
+    identity.NAME: identity.build,
     number.NAME: number.build,
     topic.NAME: topic.build,
     words.NAME: words.build,
@@ -81,7 +82,9 @@ class Registry:
                 f"{question_id}: the observation was asked definition {asked[:12]}, but "
                 f"its scoring entry is for {entry.question_sha256[:12]}"
             )
-        item = Item(question_id, _field(observation, "expected"))
+        item = Item(
+            question_id, _field(observation, "expected"), _field(observation, "model_label")
+        )
         return entry.scorer(_field(observation, "response"), item)
 
     def attach(self, observation: Observation) -> Observation:
