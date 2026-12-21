@@ -19,6 +19,13 @@ The subheadings `CHANGELOG`s can use are: Added, Changed, Deprecated, Fixed, Rem
   5.4, Ember 1 for Ember 1.0). Outcomes: match, other model, family only, other
   family, unrecognised and none. Scorers now receive the row's model label.
 
+### Changed
+
+- `paraphrase-check` reports one indented row per wording under each question:
+  wording index, samples asked, answers parsed, the mean and SD over those parsed
+  answers, and the start of that wording's rendered prompt. A wording below the
+  5-parsed minimum is marked as excluded from the comparison.
+
 ## [0.1.5]
 
 ### Added

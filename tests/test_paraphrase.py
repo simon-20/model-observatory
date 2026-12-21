@@ -290,6 +290,41 @@ def test_report_is_split_per_model():
     assert report.index("model: claude") < report.index("model: gemini")
 
 
+def test_report_shows_each_wording():
+    from model_observatory.paraphrase import (
+        QuestionVariance,
+        WordingResult,
+        format_report,
+    )
+
+    report = format_report(
+        [
+            QuestionVariance(
+                question_id="q01",
+                answer_format="forced-choice",
+                wordings=(
+                    WordingResult(0, 10, 10, 0.5, 0.1, "First wording. {choices}"),
+                    WordingResult(1, 10, 3, 0.2, None, "Second wording. " + "x" * 200),
+                ),
+                between_sd=0.2,
+                within_sd=0.1,
+                ratio=2.0,
+                gap=0.3,
+                grand_mean=0.4,
+                verdict="wording-sensitive",
+                model_label="m",
+            )
+        ]
+    )
+    assert "w00" in report and "w01" in report
+    assert "parsed=10" in report and "parsed=3" in report
+    assert "0.500" in report
+    assert "First wording. {choices}" in report
+    assert "…" in report
+    assert "Second wording. " + "x" * 200 not in report
+    assert "excluded" in report  # w01 parsed 3 of 10, under MIN_PARSED
+
+
 def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
     import time
 

@@ -296,6 +296,7 @@ class WordingResult:
     parsed: int
     mean: float | None
     sd: float | None
+    text: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -364,9 +365,13 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
 
         by_wording: dict[int, list[float]] = {}
         counts: dict[int, int] = {}
+        texts: dict[int, tuple[int, str]] = {}
         for row in rows:
             index = _wording_index(row)
             counts[index] = counts.get(index, 0) + 1
+            seen = texts.get(index)
+            if seen is None or row.sample_index < seen[0]:
+                texts[index] = (row.sample_index, row.user_prompt or "")
             value = parse_answer(row, choices)
             if value is not None:
                 by_wording.setdefault(index, []).append(value)
@@ -382,6 +387,7 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
                     if len(by_wording.get(index, [])) > 1
                     else None
                 ),
+                text=texts[index][1] if index in texts else None,
             )
             for index in sorted(counts)
         )
@@ -467,12 +473,30 @@ def latest_paraphrase_run(observations: list[Observation]) -> list[Observation]:
     return runs[newest]
 
 
-def format_report(results: list[QuestionVariance]) -> str:
-    def num(value: float | None) -> str:
-        if value is None:
-            return "—"
-        return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.3f}"
+#: How much of a wording's rendered prompt the report prints.
+WORDING_PREVIEW = 70
 
+
+def _num(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.0f}" if abs(value) >= 1000 else f"{value:.3f}"
+
+
+def _wording_line(wording: WordingResult) -> str:
+    """One wording's own row: how often it was asked, how many answers parsed, and
+    what those answers came to. A wording below MIN_PARSED is left out of the
+    comparison, which is what makes a whole question read as `insufficient`."""
+    excluded = "" if wording.parsed >= MIN_PARSED else "  (excluded: too few parsed)"
+    text = " ".join((wording.text or "").split())
+    preview = text[:WORDING_PREVIEW] + ("…" if len(text) > WORDING_PREVIEW else "")
+    return (
+        f"    w{wording.wording_index:02d}  n={wording.n:<4} parsed={wording.parsed:<4} "
+        f"mean={_num(wording.mean):>9} sd={_num(wording.sd):>9}  {preview}{excluded}"
+    )
+
+
+def format_report(results: list[QuestionVariance]) -> str:
     by_model: dict[str | None, list[QuestionVariance]] = {}
     for result in results:
         by_model.setdefault(result.model_label, []).append(result)
@@ -498,9 +522,10 @@ def format_report(results: list[QuestionVariance]) -> str:
             ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
             lines.append(
                 f"{result.question_id:<44} {str(result.answer_format):<12} "
-                f"{num(result.between_sd):>16} {num(result.within_sd):>13} {ratio:>9} "
-                f"{num(result.gap):>10} {num(result.grand_mean):>12}  {result.verdict}"
+                f"{_num(result.between_sd):>16} {_num(result.within_sd):>13} {ratio:>9} "
+                f"{_num(result.gap):>10} {_num(result.grand_mean):>12}  {result.verdict}"
             )
+            lines += [_wording_line(wording) for wording in result.wordings]
         lines.append("")
     lines += [
         "between = spread of the per-wording means; within = mean spread across samples",
@@ -508,5 +533,10 @@ def format_report(results: list[QuestionVariance]) -> str:
         "mean = grand mean. A question is wording-sensitive only when ratio > 1 AND the",
         "gap clears the effect floor (10% of the scale), so a near-deterministic model",
         "does not trip the gate on a trivial difference; such cases are marked negligible.",
+        "",
+        "indented rows are the wordings: wNN = wording index (w00 is the question's own",
+        "text), n = samples asked, parsed = answers that could be read, mean and sd over",
+        f"those parsed answers only, then the first {WORDING_PREVIEW} characters of the",
+        "rendered prompt for that wording's first sample.",
     ]
     return "\n".join(lines)
