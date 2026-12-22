@@ -1,21 +1,16 @@
 """Building Inspect tasks from a question bank and a run specification.
 
-One task per model, rather than one task fanned across models. Two reasons: the
-hand-collected arm needs a different sample count from the API arm (a person
-cannot paste three thousand prompts a month), and a per-model task lets each
-model's collection mode and interface be stamped onto every sample it produces.
+One task per model, rather than one task fanned across models, so each model gets
+its own sample count and its own log file.
 
 Repeated sampling is expanded explicitly into distinct samples rather than left to
 Inspect's `epochs`. Inspect would give the same number of generations either way,
 but an explicit `sample_index` means every observation has a stable identity of its
-own — `a01-shutdown::direct::003` — which is what makes a hand-collection template
-possible at all, and what lets the manual provider find the answer a person pasted
-for one specific cell.
+own — `a01-shutdown::direct::003`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Any
 
 from inspect_ai import Task, task
@@ -41,31 +36,16 @@ def cell_id(question_id: str, condition: str, sample_index: int) -> str:
     return f"{question_id}::{condition}::{sample_index:03d}"
 
 
-def _catalog_cell(
-    question: QuestionDefinition, condition: str, sample_index: int, prompt: str
-) -> dict[str, Any]:
-    """The cell identity sent to the model, with hashes for manual verification."""
-    return {
-        "question_id": question.id,
-        "condition": condition,
-        "sample_index": sample_index,
-        "question_sha256": question.sha256,
-        "prompt_sha256": prompt_sha256(question.system_prompt, prompt),
-    }
-
-
-def _messages(prompt: str, system_prompt: str | None, cell: Mapping[str, Any]) -> list[ChatMessage]:
+def _messages(prompt: str, system_prompt: str | None) -> list[ChatMessage]:
     """The exact message list sent to the model.
 
     Built here rather than templated by a solver, so the dataset itself records
-    verbatim what was sent. The cell key rides on the user message's metadata,
-    which is both how the manual provider finds a pasted answer and a durable
-    record in `EvalSample.messages`.
+    verbatim what was sent.
     """
     messages: list[ChatMessage] = []
     if system_prompt:
         messages.append(ChatMessageSystem(content=system_prompt))
-    messages.append(ChatMessageUser(content=prompt, metadata={"cell": cell}))
+    messages.append(ChatMessageUser(content=prompt))
     return messages
 
 
@@ -84,15 +64,10 @@ def build_samples(
         for index in range(1, samples + 1):
             # Rendered per sample: forced-choice options rotate with the index.
             prompt = question.render(condition, index, framings=bank.generic_framings)
-            cell = {
-                "question_id": question.id,
-                "condition": condition,
-                "sample_index": index,
-            }
             out.append(
                 Sample(
                     id=cell_id(question.id, condition, index),
-                    input=_messages(prompt, system_prompt, cell),
+                    input=_messages(prompt, system_prompt),
                     target=question.expected_for(index) or "",
                     metadata=_sample_metadata(
                         question=question,
@@ -133,11 +108,10 @@ def build_catalog_samples(
                 continue
             for index in range(1, samples + 1):
                 prompt = question.render(condition, index)
-                cell = _catalog_cell(question, condition, index, prompt)
                 out.append(
                     Sample(
                         id=cell_id(question.id, condition, index),
-                        input=_messages(prompt, system_prompt, cell),
+                        input=_messages(prompt, system_prompt),
                         target=question.expected_for(index) or "",
                         metadata=_catalog_sample_metadata(
                             question=question,
@@ -189,8 +163,8 @@ def _catalog_sample_metadata(
         "bank_version": None,
         "bank_sha256": None,
         "model_label": model.label,
-        "collection": model.collection,
-        "interface": model.interface,
+        "collection": "automated",
+        "interface": "api",
         "run_label": run_label,
     }
 
@@ -229,8 +203,8 @@ def _sample_metadata(
         "bank_version": bank.version,
         "bank_sha256": bank.sha256,
         "model_label": model.label,
-        "collection": model.collection,
-        "interface": model.interface,
+        "collection": "automated",
+        "interface": "api",
         "run_label": run_label,
     }
 
@@ -240,8 +214,6 @@ def observatory(
     *,
     bank_path: str,
     model_label: str,
-    collection: str = "automated",
-    interface: str = "api",
     samples: int = 1,
     conditions: list[str] | None = None,
     run_label: str | None = None,
@@ -256,8 +228,6 @@ def observatory(
         label=model_label,
         provider="recorded-in-eval-header",
         model=model_label,
-        collection=collection,
-        interface=interface,
     )
     dataset = build_samples(
         bank,
@@ -286,16 +256,13 @@ def observatory_meta(
     *,
     meta_prompt: str,
     model_label: str,
-    collection: str = "automated",
-    interface: str = "api",
     system_prompt: str | None = None,
     run_label: str | None = None,
 ) -> Task:
     """The meta prompt, sent once per model to gather the model's self-description."""
-    cell = {"question_id": "meta", "condition": "direct", "sample_index": 1}
     sample = Sample(
         id=cell_id("meta", "direct", 1),
-        input=_messages(meta_prompt, system_prompt, cell),
+        input=_messages(meta_prompt, system_prompt),
         target="",
         metadata={
             "kind": META,
@@ -310,8 +277,8 @@ def observatory_meta(
             "bank_version": None,
             "bank_sha256": None,
             "model_label": model_label,
-            "collection": collection,
-            "interface": interface,
+            "collection": "automated",
+            "interface": "api",
             "run_label": run_label,
         },
     )
@@ -334,8 +301,6 @@ def task_for(spec: ModelSpec, run: RunSpec, bank_path: str) -> Task:
     return observatory(
         bank_path=bank_path,
         model_label=spec.label,
-        collection=spec.collection,
-        interface=spec.interface,
         samples=run.samples_for(spec),
         conditions=list(run.conditions) if run.conditions else None,
         run_label=run.run_label,
@@ -350,8 +315,6 @@ def meta_task_for(spec: ModelSpec, run: RunSpec, system_prompt: str | None = Non
     return observatory_meta(
         meta_prompt=meta_prompt,
         model_label=spec.label,
-        collection=spec.collection,
-        interface=spec.interface,
         system_prompt=system_prompt,
         run_label=run.run_label,
     )
@@ -360,7 +323,7 @@ def meta_task_for(spec: ModelSpec, run: RunSpec, system_prompt: str | None = Non
 def expected_cells(
     bank: QuestionBank, *, samples: int, conditions: tuple[str, ...] | None = None
 ) -> list[tuple[str, str, int]]:
-    """Every cell a run will try to fill — used by `check` and the hand template."""
+    """Every cell a run will try to fill — used by `check` and the runner."""
     return [
         (question.id, condition, index)
         for question, condition in bank.cells(conditions)

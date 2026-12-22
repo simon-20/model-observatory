@@ -67,62 +67,6 @@ def test_check_rejects_a_broken_spec(tmp_path, capsys):
     assert "error:" in capsys.readouterr().err
 
 
-def test_hand_template_lists_every_cell(tmp_path, capsys):
-    spec = write_project(
-        tmp_path,
-        [
-            {
-                "label": "opus-3-web",
-                "provider": "manual",
-                "model": "claude-3-opus-web",
-                "collection": "manual",
-                "samples": 2,
-                "transcript": "hand.jsonl",
-                "collected_by": "simonk",
-            }
-        ],
-    )
-    assert cli.main(["hand-template", str(spec), "--model", "opus-3-web"]) == 0
-
-    rows = [
-        json.loads(line)
-        for line in (tmp_path / "hand.jsonl").read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("//")
-    ]
-    assert len(rows) == 4  # 2 conditions x 2 samples
-    assert {r["condition"] for r in rows} == {"direct", "framed_against"}
-    assert all(r["response"] == "" for r in rows)
-    # The prompt is written out so the operator pastes exactly what the harness
-    # would have sent.
-    assert all(r["prompt"] for r in rows)
-    assert all(r["collected_by"] == "simonk" for r in rows)
-
-
-def test_hand_template_refuses_to_overwrite_collected_data(tmp_path, capsys):
-    spec = write_project(
-        tmp_path,
-        [
-            {
-                "label": "opus-3-web",
-                "provider": "manual",
-                "model": "claude-3-opus-web",
-                "collection": "manual",
-                "transcript": "hand.jsonl",
-                "collected_by": "simonk",
-            }
-        ],
-    )
-    (tmp_path / "hand.jsonl").write_text("existing\n", encoding="utf-8")
-    assert cli.main(["hand-template", str(spec), "--model", "opus-3-web"]) == 2
-    assert "refusing to overwrite" in capsys.readouterr().err
-
-
-def test_hand_template_rejects_an_api_model(tmp_path, capsys):
-    spec = write_project(tmp_path, [{"label": "mock", "provider": "mockllm", "model": "model"}])
-    assert cli.main(["hand-template", str(spec), "--model", "mock"]) == 2
-    assert "not a hand-collected model" in capsys.readouterr().err
-
-
 def test_run_exits_nonzero_when_observations_are_missing(tmp_path, capsys, monkeypatch):
     import model_observatory.runner as runner_module
 

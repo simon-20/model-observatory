@@ -128,7 +128,7 @@ def export_logs(
                     empty += 1
                 if observation.stop_reason == "max_tokens":
                     truncated += 1
-            if observation.raw_response is None and observation.collection != "manual":
+            if observation.raw_response is None:
                 missing_raw += 1
             # A v3 row must carry a prompt hash. Legacy rows get one derived from
             # their stored prompts; only a genuinely absent prompt would fail here.

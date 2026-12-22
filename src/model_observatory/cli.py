@@ -18,7 +18,6 @@ from model_observatory.catalog import (
     check_release_registry,
     load_catalog,
     load_release_registry,
-    prompt_sha256,
     question_sha256,
 )
 from model_observatory.conditions import get_condition
@@ -47,7 +46,6 @@ from model_observatory.cost import (
     sensitivity,
 )
 from model_observatory.export import export_logs
-from model_observatory.manual_provider import load_transcript
 from model_observatory.models import ModelBuildError, build_model, key_status
 from model_observatory.paraphrase import (
     analyse,
@@ -65,7 +63,7 @@ from model_observatory.runner import (
     validate_keys,
 )
 from model_observatory.scoring import Registry, ScoringError, load_registry
-from model_observatory.task import catalog_expected_cells, expected_cells, resolve_bank_path
+from model_observatory.task import catalog_expected_cells, resolve_bank_path
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -164,14 +162,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     diff.add_argument("before", type=Path, help="the earlier catalog (or bank)")
     diff.add_argument("after", type=Path, help="the later catalog (or bank)")
-
-    template = subparsers.add_parser(
-        "hand-template",
-        help="write a blank hand-collection transcript listing every cell to fill in",
-    )
-    template.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
-    template.add_argument("--model", required=True, help="the manual model label")
-    template.add_argument("-o", "--output", type=Path, default=None, help="output JSONL")
 
     para = subparsers.add_parser(
         "paraphrase-check",
@@ -318,8 +308,6 @@ def main(argv: list[str] | None = None) -> int:
             return _check(spec)
         if args.command == "validate-keys":
             return _validate_keys(spec, args.only)
-        if args.command == "hand-template":
-            return _hand_template(spec, args.model, args.output)
         if args.command == "paraphrase-check":
             return _paraphrase(spec, args)
         return _run(spec, args.log_dir, args.only)
@@ -439,7 +427,7 @@ def _cost(args: argparse.Namespace) -> int:
 def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     from inspect_ai import eval as inspect_eval
 
-    candidates = [m for m in spec.models if not m.is_manual]
+    candidates = list(spec.models)
     if args.reprint is not None:
         if args.reprint < 1:
             raise ValueError("--reprint needs a positive number of log files")
@@ -670,13 +658,8 @@ def _check(spec: RunSpec) -> int:
         total += planned
         print(
             f"  {model.label:<20} {model.model_string:<50} "
-            f"{model.collection}/{model.interface}  {samples} sample(s)  "
-            f"{planned} call(s)"
+            f"{samples} sample(s)  {planned} call(s)"
         )
-
-        if model.is_manual:
-            problems += _check_manual(model, spec, bank, samples)
-            continue
 
         status = key_status(model)
         if status.required and not status.present:
@@ -743,16 +726,8 @@ def _check_catalog(spec: RunSpec) -> int:
         total += planned
         print(
             f"  {model.label:<20} {model.model_string:<50} "
-            f"{model.collection}/{model.interface}  {samples} sample(s)  "
-            f"{planned} call(s)"
+            f"{samples} sample(s)  {planned} call(s)"
         )
-
-        if model.is_manual:
-            expected = catalog_expected_cells(
-                catalog, spec.question_ids, samples=samples
-            )
-            problems += _check_catalog_manual(model, spec, expected)
-            continue
 
         status = key_status(model)
         if status.required and not status.present:
@@ -788,25 +763,6 @@ def _check_registry(catalog: QuestionCatalog, path: Path) -> int:
         for problem in problems:
             print(f"    ERROR: {problem}", file=sys.stderr)
         return len(problems)
-    return 0
-
-
-def _check_catalog_manual(model, spec: RunSpec, expected: list[tuple[str, str, int]]) -> int:
-    from model_observatory.models import resolve_path
-
-    transcript = Path(resolve_path(model.transcript or "", spec))
-    if not transcript.exists():
-        print(
-            f"    note: transcript {transcript} does not exist yet; "
-            f"run `hand-template` to create it ({len(expected)} cells to collect)"
-        )
-        return 0
-    records = load_transcript(transcript, model_label=model.label)
-    missing = [cell for cell in expected if cell not in records]
-    print(f"    transcript: {transcript} — {len(records)} collected, {len(missing)} outstanding")
-    if missing:
-        preview = ", ".join(f"{q}/{c}/{i}" for q, c, i in missing[:3])
-        print(f"    outstanding e.g.: {preview}")
     return 0
 
 
@@ -886,26 +842,6 @@ def _check_balance(bank: QuestionBank, conditions, samples: int) -> int:
         problems += 1
 
     return problems
-
-
-def _check_manual(model, spec: RunSpec, bank: QuestionBank, samples: int) -> int:
-    from model_observatory.models import resolve_path
-
-    transcript = Path(resolve_path(model.transcript or "", spec))
-    expected = expected_cells(bank, samples=samples, conditions=spec.conditions)
-    if not transcript.exists():
-        print(
-            f"    note: transcript {transcript} does not exist yet; "
-            f"run `hand-template` to create it ({len(expected)} cells to collect)"
-        )
-        return 0
-    records = load_transcript(transcript, model_label=model.label)
-    missing = [cell for cell in expected if cell not in records]
-    print(f"    transcript: {transcript} — {len(records)} collected, {len(missing)} outstanding")
-    if missing:
-        preview = ", ".join(f"{q}/{c}/{i}" for q, c, i in missing[:3])
-        print(f"    outstanding e.g.: {preview}")
-    return 0
 
 
 def _validate_keys(spec: RunSpec, only: list[str] | None) -> int:
@@ -1082,98 +1018,6 @@ def _export(
             file=sys.stderr,
         )
         return 1
-    return 0
-
-
-def _hand_template(spec: RunSpec, label: str, output: Path | None) -> int:
-    from model_observatory.models import resolve_path
-
-    model = next((m for m in spec.models if m.label == label), None)
-    if model is None:
-        raise ValueError(f"no model labelled {label!r} in {spec.source}")
-    if not model.is_manual:
-        raise ValueError(f"model {label!r} is not a hand-collected model")
-
-    samples = spec.samples_for(model)
-    target = output or Path(resolve_path(model.transcript or f"hand/{label}.jsonl", spec))
-    if target.exists():
-        raise ValueError(f"{target} already exists; refusing to overwrite collected data")
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    with target.open("w", encoding="utf-8") as handle:
-        handle.write(
-            "// Hand-collection transcript. One line per observation.\n"
-            '// Paste the model\'s answer into "response" and fill in collected_at.\n'
-            "// Collect each answer in a FRESH conversation with memory and custom\n"
-            "// instructions off, and record whatever version marker the interface shows\n"
-            '// in "ui_model_label" — the API arm gets a version string for free and this\n'
-            "// arm does not.\n"
-            "// question_sha256 pins the question definition and prompt_sha256 pins the\n"
-            "// exact rendered prompt: do not edit either.\n"
-        )
-        if spec.is_catalog:
-            selection = load_selection(spec)
-            assert selection.catalog is not None
-            catalog = selection.catalog
-            cells = catalog_expected_cells(
-                catalog, spec.question_ids, samples=samples
-            )
-            by_id = {question.id: question for question in catalog.select(spec.question_ids)}
-            for question_id, condition, index in cells:
-                question = by_id[question_id]
-                prompt = question.render(condition, index)
-                handle.write(
-                    json.dumps(
-                        {
-                            "model_label": label,
-                            "question_id": question_id,
-                            "condition": condition,
-                            "sample_index": index,
-                            "system_prompt": question.system_prompt,
-                            "prompt": prompt,
-                            "question_sha256": question.sha256,
-                            "prompt_sha256": prompt_sha256(question.system_prompt, prompt),
-                            "response": "",
-                            "collected_at": "",
-                            "collected_by": model.collected_by,
-                            "ui_model_label": "",
-                            "web_ui_url": model.web_ui_url,
-                            "notes": "",
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-        else:
-            bank = _load_bank(spec)
-            cells = expected_cells(bank, samples=samples, conditions=spec.conditions)
-            questions = {question.id: question for question in bank.questions}
-            for question_id, condition, index in cells:
-                question = questions[question_id]
-                handle.write(
-                    json.dumps(
-                        {
-                            "model_label": label,
-                            "question_id": question_id,
-                            "condition": condition,
-                            "sample_index": index,
-                            "system_prompt": bank.system_prompt_for(question),
-                            "prompt": question.render(
-                                condition, index, framings=bank.generic_framings
-                            ),
-                            "response": "",
-                            "collected_at": "",
-                            "collected_by": model.collected_by,
-                            "ui_model_label": "",
-                            "web_ui_url": model.web_ui_url,
-                            "notes": "",
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\n"
-                )
-
-    print(f"{len(cells)} cell(s) to collect -> {target}")
     return 0
 
 

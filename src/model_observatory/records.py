@@ -7,10 +7,9 @@ place, and no indirection to resolve years later.
 
 Two properties matter more than any individual field:
 
-* **Absence is explicit.** A hand-collected observation has no temperature and no
-  token count. Those fields are `null` *and* named in `api_fields_unavailable`, so
-  an analyst never has to guess whether a null means "not applicable", "not
-  recorded" or "genuinely zero".
+* **Absence is explicit.** Fields that cannot apply are `null` *and* named in
+  `api_fields_unavailable`, so an analyst never has to guess whether a null means
+  "not applicable", "not recorded" or "genuinely zero".
 
 * **Provenance travels with the row.** Collection mode, interface, harness commit,
   question-bank hash and spec hash are on every record, so a single row is enough

@@ -510,16 +510,6 @@ def validate_keys(
 
     plans: list[_KeyProbePlan] = []
     for model in selected:
-        if model.is_manual:
-            plans.append(
-                _KeyProbePlan(
-                    model,
-                    probe=_settled_probe(
-                        model, "skipped", "hand-collected; no API key to validate"
-                    ),
-                )
-            )
-            continue
         try:
             experiment_model = build_model(model, spec)
         except Exception as exc:  # e.g. the key variable is not set at all
@@ -699,8 +689,8 @@ def _prepare(
         "observatory",
         f"run:{run_label}",
         f"model:{model_spec.label}",
-        f"collection:{model_spec.collection}",
-        f"interface:{model_spec.interface}",
+        "collection:automated",
+        "interface:api",
     ]
 
     if selection.is_catalog:
@@ -865,8 +855,8 @@ def _run_metadata(
         "model_label": model_spec.label,
         "provider": model_spec.provider,
         "base_url": model_spec.base_url,
-        "collection": model_spec.collection,
-        "interface": model_spec.interface,
+        "collection": "automated",
+        "interface": "api",
         "samples_planned": spec.samples_for(model_spec),
         "inventory": _inventory(selection, spec, model_spec),
         "spec_sha256": spec.sha256,

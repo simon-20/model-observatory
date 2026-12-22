@@ -86,27 +86,6 @@ def test_validate_keys_reports_a_missing_key(tmp_path, capsys, monkeypatch):
     assert "1 key(s) failed validation" in captured.err
 
 
-def test_validate_keys_skips_manual_models(tmp_path, capsys):
-    spec = write_project(
-        tmp_path,
-        [
-            {"label": "mock", "provider": "mockllm", "model": "model"},
-            {
-                "label": "opus-3-web",
-                "provider": "manual",
-                "model": "claude-3-opus-web",
-                "collection": "manual",
-                "transcript": "hand.jsonl",
-                "collected_by": "simonk",
-            },
-        ],
-    )
-    assert cli.main(["validate-keys", str(spec)]) == 0
-    out = capsys.readouterr().out
-    assert "opus-3-web" in out
-    assert "skipped — hand-collected" in out
-
-
 def test_validate_keys_skips_models_without_a_meta_prompt(tmp_path, capsys):
     spec = write_project(
         tmp_path,

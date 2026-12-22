@@ -17,15 +17,6 @@ VALID = """
       "base_url": "https://api.doubleword.ai/v1",
       "api_key_env": "DOUBLEWORD_API_KEY"
     },
-    {
-      "label": "opus-3-web",
-      "provider": "manual",
-      "model": "claude-3-opus-web",
-      "collection": "manual",
-      "samples": 2,
-      "transcript": "hand/round.jsonl",
-      "collected_by": "simonk"
-    },
   ]
 }
 """
@@ -35,18 +26,12 @@ def test_parses_a_valid_spec():
     spec = parse_spec(VALID)
     assert spec.run_label == "2026-W38"
     assert spec.samples == 20
-    assert len(spec.models) == 2
+    assert len(spec.models) == 1
 
 
 def test_openai_compatible_model_string_includes_the_service():
     spec = parse_spec(VALID)
     assert spec.models[0].model_string == "openai-api/doubleword/zai-org/GLM-5.3-Flash"
-
-
-def test_manual_model_string():
-    spec = parse_spec(VALID)
-    assert spec.models[1].model_string == "manual/claude-3-opus-web"
-    assert spec.models[1].is_manual
 
 
 def test_model_params_override_run_params():
@@ -68,39 +53,13 @@ def test_retry_bounds_are_always_set():
     assert params["timeout"] == 600
 
 
-def test_manual_models_carry_no_generation_parameters():
-    spec = parse_spec(VALID)
-    assert spec.params_for(spec.models[1]) == {}
-
-
-def test_manual_models_may_not_declare_parameters():
-    text = VALID.replace(
-        '"collected_by": "simonk"',
-        '"collected_by": "simonk", "params": {"temperature": 0.7}',
-    )
-    with pytest.raises(ConfigError, match="must not set 'params'"):
-        parse_spec(text)
-
-
-def test_manual_models_require_a_transcript():
-    text = VALID.replace('"transcript": "hand/round.jsonl",', "")
-    with pytest.raises(ConfigError, match="require 'transcript'"):
-        parse_spec(text)
-
-
-def test_collection_fields_are_rejected_on_api_models():
+def test_per_model_sample_count_overrides_the_run_default():
     text = VALID.replace(
         '"api_key_env": "DOUBLEWORD_API_KEY"',
-        '"api_key_env": "DOUBLEWORD_API_KEY", "collected_by": "simonk"',
+        '"api_key_env": "DOUBLEWORD_API_KEY", "samples": 5',
     )
-    with pytest.raises(ConfigError, match="only meaningful"):
-        parse_spec(text)
-
-
-def test_per_model_sample_count_overrides_the_run_default():
-    spec = parse_spec(VALID)
-    assert spec.samples_for(spec.models[0]) == 20
-    assert spec.samples_for(spec.models[1]) == 2
+    spec = parse_spec(text)
+    assert spec.samples_for(spec.models[0]) == 5
 
 
 def test_openai_api_requires_a_service_segment():
@@ -110,7 +69,10 @@ def test_openai_api_requires_a_service_segment():
 
 
 def test_duplicate_labels_are_rejected():
-    text = VALID.replace('"label": "opus-3-web"', '"label": "glm"')
+    text = VALID.replace(
+        '"api_key_env": "DOUBLEWORD_API_KEY"',
+        '"api_key_env": "DOUBLEWORD_API_KEY"\n    },\n    {\n      "label": "glm",\n      "provider": "openai-api",\n      "service": "doubleword",\n      "model": "other"',
+    )
     with pytest.raises(ConfigError, match="duplicate model label"):
         parse_spec(text)
 

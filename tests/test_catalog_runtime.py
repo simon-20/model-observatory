@@ -1,4 +1,4 @@
-"""Catalog runs: selection, hashes, meta prompts, manual arms and v3 export."""
+"""Catalog runs: selection, hashes, meta prompts and v3 export."""
 
 import json
 from pathlib import Path
@@ -186,61 +186,6 @@ def test_per_model_sample_inventory_is_recorded(tmp_path, quiet):
             assert inventory["selection_sha256"]
             expected = 2 if result.label == "mock-a" else 3
             assert {entry["samples"] for entry in inventory["questions"]} == {expected}
-
-
-def test_manual_catalog_run_requires_and_verifies_hashes(tmp_path, quiet):
-    catalog = write_catalog(tmp_path, [question()])
-    catalog_obj = load_catalog(catalog)
-    definition = catalog_obj.by_id["s01-test"]
-
-    # The hand template must carry both hashes so an operator can fill it in.
-    template_path = tmp_path / "hand.jsonl"
-    spec_path = write_spec(
-        tmp_path,
-        catalog,
-        ["s01-test"],
-        [
-            {
-                "label": "hand",
-                "provider": "manual",
-                "model": "hand-model",
-                "collection": "manual",
-                "samples": 1,
-                "transcript": str(template_path),
-                "collected_by": "simonk",
-            }
-        ],
-    )
-    assert cli.main(["hand-template", str(spec_path), "--model", "hand"]) == 0
-    rows = [
-        json.loads(line)
-        for line in template_path.read_text(encoding="utf-8").splitlines()
-        if line and not line.startswith("//")
-    ]
-    assert rows
-    assert all(row["question_sha256"] == definition.sha256 for row in rows)
-    assert all(row["prompt_sha256"] for row in rows)
-
-    # Fill in one cell and check the run accepts it.
-    for row in rows:
-        row["response"] = "0.5"
-        row["collected_at"] = "2026-12-04T00:00:00Z"
-    template_path.write_text(
-        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
-    )
-    summary = run_collection(load_spec(spec_path), log_dir=tmp_path / "logs", log=quiet)
-    assert summary.complete
-
-    # A changed hash must fail loudly, before any answer is attributed.
-    rows[0]["prompt_sha256"] = "0" * 64
-    template_path.write_text(
-        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
-    )
-    summary = run_collection(
-        load_spec(spec_path), log_dir=tmp_path / "logs2", log=quiet
-    )
-    assert not summary.complete
-    assert any("sample(s) recorded errors" in problem for problem in summary.problems)
 
 
 def test_export_refuses_to_replace_an_archived_dataset(tmp_path, quiet, capsys):

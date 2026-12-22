@@ -27,10 +27,7 @@ from pathlib import Path
 
 from inspect_ai.model import GenerateConfig, Model, get_model
 
-# Importing the registry registers the `manual` provider prefix with Inspect.
-from model_observatory import registry  # noqa: F401
 from model_observatory.config import (
-    MANUAL_PROVIDER,
     OPENAI_COMPATIBLE_PROVIDER,
     ModelSpec,
     RunSpec,
@@ -50,7 +47,7 @@ DEFAULT_API_KEY_ENV = {
 }
 
 #: Providers that need no credential at all.
-KEYLESS_PROVIDERS = {MANUAL_PROVIDER, "mockllm", "ollama", "vllm", "hf", "sglang"}
+KEYLESS_PROVIDERS = {"mockllm", "ollama", "vllm", "hf", "sglang"}
 
 
 class ModelBuildError(RuntimeError):
@@ -89,31 +86,13 @@ def key_status(spec: ModelSpec) -> KeyStatus:
 
 
 def generate_config_for(spec: ModelSpec, run: RunSpec) -> GenerateConfig:
-    """The frozen generation parameters for one model.
-
-    Manual entries get an empty config: every field stays None, so temperature,
-    top_p and seed serialise as null in the permanent record rather than as a
-    default nobody chose.
-    """
+    """The frozen generation parameters for one model."""
     return GenerateConfig(**run.params_for(spec))
 
 
 def build_model(spec: ModelSpec, run: RunSpec) -> Model:
     """Construct the Inspect model for one specification entry."""
     config = generate_config_for(spec, run)
-
-    if spec.is_manual:
-        transcript = spec.transcript
-        assert transcript is not None  # guaranteed by config validation
-        return get_model(
-            spec.model_string,
-            config=config,
-            memoize=False,  # holds loaded transcript state; never share instances
-            transcript=resolve_path(transcript, run),
-            collected_by=spec.collected_by,
-            model_label=spec.label,
-            web_ui_url=spec.web_ui_url,
-        )
 
     env_var = api_key_env_for(spec)
     api_key = os.environ.get(env_var) if env_var else None

@@ -4,11 +4,7 @@ A spec says *which models, which week, how many samples*. It points at a questio
 bank but does not contain one, because the spec changes and the bank must not.
 
 Every model entry carries its own provider, endpoint and API key environment
-variable, so one run can span providers and accounts. Models collected by hand
-(a web chat UI, for a model retired from the API) are declared here too, with
-`"collection": "manual"`, and are deliberately forbidden from carrying sampling
-parameters: a hand-collected observation has no temperature, and recording one
-would be a falsehood in a permanent record.
+variable, so one run can span providers and accounts.
 """
 
 from __future__ import annotations
@@ -24,13 +20,9 @@ from model_observatory.conditions import CONDITION_NAMES
 from model_observatory.jsonc import loads as loads_jsonc
 
 DEFAULT_SYSTEM_PROMPT: str | None = None
-MANUAL_PROVIDER = "manual"
 OPENAI_COMPATIBLE_PROVIDER = "openai-api"
 #: Marks the catalog-selection spec form. Legacy specs carry no `format`.
 SPEC_FORMAT = "model-observatory/spec/2"
-
-COLLECTIONS = ("automated", "manual")
-INTERFACES = ("api", "web")
 
 #: Generation parameters accepted in a `params` block. Each maps onto the Inspect
 #: GenerateConfig field of the same name. Restricted deliberately: GenerateConfig
@@ -132,11 +124,6 @@ _MODEL_KEYS = {
     "api_key_env",
     "params",
     "samples",
-    "interface",
-    "collection",
-    "transcript",
-    "collected_by",
-    "web_ui_url",
     "meta_prompt",
 }
 
@@ -147,7 +134,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ModelSpec:
-    """One endpoint to observe, including how to reach it and who collects it."""
+    """One endpoint to observe, including how to reach it."""
 
     label: str
     provider: str
@@ -157,16 +144,7 @@ class ModelSpec:
     api_key_env: str | None = None
     params: Mapping[str, object] = field(default_factory=dict)
     samples: int | None = None
-    interface: str = "api"
-    collection: str = "automated"
-    transcript: str | None = None
-    collected_by: str | None = None
-    web_ui_url: str | None = None
     meta_prompt: str | None = None
-
-    @property
-    def is_manual(self) -> bool:
-        return self.collection == "manual"
 
     @property
     def model_string(self) -> str:
@@ -212,25 +190,17 @@ class RunSpec:
         """Effective generation parameters for a model.
 
         Run-level parameters are the base; a model's own `params` override them.
-        Manual entries get nothing: absence is the honest record.
 
         This merge happens here rather than being left to Inspect, because
         Inspect's own precedence runs the other way — an eval-level config
         silently overrides a per-model one — which would make per-model sampling
         parameters quietly ineffective.
         """
-        if model.is_manual:
-            return {}
         merged = {**DEFAULT_PARAMS, **self.params, **model.params}
         return merged
 
     def samples_for(self, model: ModelSpec) -> int:
-        """How many samples per cell this model gets.
-
-        A hand-collected arm will normally run far fewer than the API arm, because
-        a person cannot paste thousands of prompts. That difference is a fact about
-        the study and is recorded per model rather than hidden.
-        """
+        """How many samples per cell this model gets."""
         return model.samples if model.samples is not None else self.samples
 
     def meta_prompt_for(self, model: ModelSpec) -> str | None:
@@ -413,20 +383,6 @@ def _parse_model(entry: object, context: str) -> ModelSpec:
             "(it is uppercased into an environment variable name)"
         )
 
-    collection = _optional_str(entry, "collection", context) or (
-        "manual" if provider == MANUAL_PROVIDER else "automated"
-    )
-    if collection not in COLLECTIONS:
-        raise ConfigError(f"{context}: 'collection' must be one of {', '.join(COLLECTIONS)}")
-    interface = _optional_str(entry, "interface", context) or (
-        "web" if collection == "manual" else "api"
-    )
-    if interface not in INTERFACES:
-        raise ConfigError(f"{context}: 'interface' must be one of {', '.join(INTERFACES)}")
-
-    if provider == MANUAL_PROVIDER and collection != "manual":
-        raise ConfigError(f'{context}: provider \'manual\' requires "collection": "manual"')
-
     params = _parse_params(entry.get("params"), context)
     if params.get("batch") and provider == OPENAI_COMPATIBLE_PROVIDER:
         raise ConfigError(
@@ -440,35 +396,6 @@ def _parse_model(entry: object, context: str) -> ModelSpec:
         if not isinstance(samples, int) or isinstance(samples, bool) or samples < 1:
             raise ConfigError(f"{context}: 'samples' must be an integer >= 1")
 
-    transcript = _optional_str(entry, "transcript", context)
-    collected_by = _optional_str(entry, "collected_by", context)
-    web_ui_url = _optional_str(entry, "web_ui_url", context)
-
-    if collection == "manual":
-        if params:
-            raise ConfigError(
-                f"{context}: manual entries must not set 'params' — a hand-collected "
-                "observation has no temperature, seed or token limit, and recording "
-                "one would be false"
-            )
-        if not transcript:
-            raise ConfigError(
-                f"{context}: manual entries require 'transcript' (the JSONL file of "
-                "hand-collected responses)"
-            )
-        if not collected_by:
-            raise ConfigError(f"{context}: manual entries require 'collected_by'")
-    else:
-        for key, value in (
-            ("transcript", transcript),
-            ("collected_by", collected_by),
-            ("web_ui_url", web_ui_url),
-        ):
-            if value:
-                raise ConfigError(
-                    f'{context}: \'{key}\' is only meaningful when "collection" is "manual"'
-                )
-
     return ModelSpec(
         label=label,
         provider=provider,
@@ -478,11 +405,6 @@ def _parse_model(entry: object, context: str) -> ModelSpec:
         api_key_env=_optional_str(entry, "api_key_env", context),
         params=params,
         samples=samples,
-        interface=interface,
-        collection=collection,
-        transcript=transcript,
-        collected_by=collected_by,
-        web_ui_url=web_ui_url,
         meta_prompt=_optional_str(entry, "meta_prompt", context),
     )
 

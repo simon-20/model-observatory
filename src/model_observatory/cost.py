@@ -1172,21 +1172,6 @@ def estimate_spec(
     for model in spec.models:
         samples = spec.samples_for(model)
         calls = cells * samples + (1 if spec.meta_prompt_for(model) else 0)
-        if model.is_manual:
-            out.append(
-                SpecModelCost(
-                    model.label,
-                    model.model_string,
-                    samples,
-                    calls,
-                    0.0,
-                    None,
-                    "hand-collected, no API cost",
-                    developer=model.label,
-                    provider=model.provider,
-                )
-            )
-            continue
         try:
             price, priced_as = resolve_spec_model(
                 model.provider, model.service, model.model, model.label
