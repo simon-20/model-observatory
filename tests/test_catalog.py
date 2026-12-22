@@ -26,7 +26,7 @@ from model_observatory.questions import load_bank
 ROOT = Path(__file__).resolve().parent.parent
 BANK_PATH = ROOT / "questions" / "bank-v8.jsonc"
 CATALOG_PATH = ROOT / "questions" / "catalog.jsonc"
-REGISTRY_PATH = ROOT / "questions" / "released.json"
+REGISTRY_PATH = ROOT / "questions" / "catalog-released.json"
 FIXTURE_PATH = ROOT / "tests" / "fixtures" / "bank-v8-prompt-hashes.json.gz"
 BANK_SHA256 = "ff465b22bf64cf977434df1d620349c87da0237a529baca156a13a7bc996bd91"
 

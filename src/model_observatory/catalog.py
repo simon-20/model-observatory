@@ -534,6 +534,16 @@ def _parse_variants(raw: object, context: str) -> list[dict[str, str]]:
 # --- release registry -------------------------------------------------------
 
 
+def released_registry_path(catalog_path: Path) -> Path:
+    """The release registry path for a catalog: `<stem>-released.json` beside it.
+
+    `catalog.jsonc` → `catalog-released.json`; `ia-core.jsonc` → `ia-core-released.json`.
+    Deriving the name from the catalog means multiple catalogs can share a directory,
+    each with its own registry.
+    """
+    return catalog_path.with_name(f"{catalog_path.stem}-released.json")
+
+
 def load_release_registry(path: Path) -> dict[str, str]:
     """The pinned question hashes, keyed by id."""
     try:

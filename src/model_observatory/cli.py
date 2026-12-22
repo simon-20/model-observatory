@@ -19,6 +19,7 @@ from model_observatory.catalog import (
     load_catalog,
     load_release_registry,
     question_sha256,
+    released_registry_path,
 )
 from model_observatory.conditions import get_condition
 from model_observatory.config import ConfigError, RunSpec, load_spec
@@ -747,7 +748,7 @@ def _check_catalog(spec: RunSpec) -> int:
     if spec.meta_prompt:
         print(f"meta system: {spec.meta_system_prompt!r}")
 
-    registry_path = (spec.resolve_catalog().parent / "released.json")
+    registry_path = released_registry_path(spec.resolve_catalog())
     if registry_path.exists():
         problems += _check_registry(catalog, registry_path)
     if problems:

@@ -126,7 +126,7 @@ The catalog carries every condition's wording explicitly.
 The loader refuses a question with no wording for a condition it defines.
 
 **Question IDs are immutable.**
-`questions/released.json` pins each released ID to its `question_sha256`; a test fails if a released definition changes, an ID is reused, or two questions share an ID.
+`questions/catalog-released.json` pins each released ID to its `question_sha256`; a test fails if a released definition changes, an ID is reused, or two questions share an ID.
 A prompt-affecting change is a new ID with a `supersedes` field.
 The catalog may grow; old definitions never change.
 

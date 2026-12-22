@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate `questions/catalog.jsonc` and `questions/released.json` from bank v8.
+"""Generate `questions/catalog.jsonc` and `questions/catalog-released.json` from bank v8.
 
 This is a one-off migration, not a recurring tool. It resolves the old bank
 defaults into explicit question content, then verifies that the catalog renders
@@ -29,6 +29,7 @@ from model_observatory.catalog import (  # noqa: E402
     check_release_registry,
     load_catalog,
     load_release_registry,
+    released_registry_path,
 )
 from model_observatory.compat import write_legacy_map  # noqa: E402
 from model_observatory.conditions import get_condition  # noqa: E402
@@ -36,7 +37,7 @@ from model_observatory.questions import load_bank  # noqa: E402
 
 BANK_PATH = ROOT / "questions" / "bank-v8.jsonc"
 CATALOG_PATH = ROOT / "questions" / "catalog.jsonc"
-REGISTRY_PATH = ROOT / "questions" / "released.json"
+REGISTRY_PATH = released_registry_path(CATALOG_PATH)
 COMPAT_PATH = ROOT / "src" / "model_observatory" / "data" / "legacy-v8-map.json"
 #: The bank is the archival source of the migration, so its bytes are pinned.
 BANK_SHA256 = "ff465b22bf64cf977434df1d620349c87da0237a529baca156a13a7bc996bd91"
@@ -192,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
             print("catalog.jsonc is out of date; regenerate it", file=sys.stderr)
             return 1
         if REGISTRY_PATH.read_text(encoding="utf-8") != registry_text:
-            print("released.json is out of date; regenerate it", file=sys.stderr)
+            print(f"{REGISTRY_PATH.name} is out of date; regenerate it", file=sys.stderr)
             return 1
     else:
         CATALOG_PATH.write_text(catalog_text, encoding="utf-8")

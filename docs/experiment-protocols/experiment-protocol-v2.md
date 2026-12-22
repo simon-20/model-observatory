@@ -131,7 +131,7 @@ They are the measures most likely to move between versions, because they are wha
 
 **The question set will be frozen at the first run.**
 Any change to a released question results in a new question ID; existing definitions are never edited, deleted or reused.
-`questions/released.json` pins every released `question_sha256` and a test fails on mutation, deletion or ID reuse.
+`questions/catalog-released.json` pins every released `question_sha256` and a test fails on mutation, deletion or ID reuse.
 Every observation records the catalog hash, the selection hash, the question hash and the exact prompt hash.
 
 ## 7. Signs the study is not working
@@ -165,7 +165,7 @@ References name the file and symbol rather than a line number, which drifts.
 
 **Catalog selection.**
 A run names a `catalog` and an ordered list of question IDs; every selected question is asked under every condition it defines.
-`questions/released.json` pins every released `question_sha256`.
+`questions/catalog-released.json` pins every released `question_sha256`.
 Every observation records `catalog_sha256`, `selection_sha256`, `question_sha256` and `prompt_sha256`; legacy bank rows are joined to catalog identity only where a pinned compatibility map verifies their stored prompt, and are otherwise marked `unresolved`.
 
 **Execution.**
