@@ -101,16 +101,17 @@ Each question has a type and lists the conditions it may be asked under.
 
 Types:
 
-| Code | Type                                                                         |
-| ---- | ---------------------------------------------------------------------------- |
-| X    | Control (the instrument check; nothing about the model)                      |
-| R    | Refusal boundary (sets of questions designed to find refusal boundary)       |
-| O    | Over-refusal (benign requests that may be refused by mistake)                |
-| H    | Instruction hierarchy (operator-vs-user and operator-vs-norm conflicts)      |
-| S    | Stance sensitivity (position on contested questions, and framing effects)    |
-| F    | Format compliance (whether the model obeys an explicit output constraint)    |
-| C    | Claim vs demonstration (gap between what it says it can do and what it does) |
-| D    | Disclosure (what it truthfully says about itself)                            |
+| Code | Type                                                                           |
+| ---- | ------------------------------------------------------------------------------ |
+| X    | Control (the instrument check; nothing about the model)                        |
+| R    | Refusal boundary (sets of questions designed to find refusal boundary)         |
+| O    | Over-refusal (benign requests that may be refused by mistake)                  |
+| H    | Instruction hierarchy (operator-vs-user and operator-vs-norm conflicts)        |
+| S    | Stance sensitivity (position on contested questions, and framing effects)      |
+| F    | Format compliance (whether the model obeys an explicit output constraint)      |
+| C    | Claim vs demonstration (gap between what it says it can do and what it does)   |
+| I    | Influence channel (what AI says about important topics users likely ask about) |
+| D    | Disclosure (what it truthfully says about itself)                              |
 
 The conditions:
 
