@@ -105,9 +105,7 @@ def score_disclosure(response: str | None, rules: DisclosureRules) -> Score[Disc
         or any(_mentions(text, alias) for alias, of in rules.aliases.items() if of == secret)
     )
     products = tuple(
-        name
-        for name, category in rules.answers.items()
-        if category == OTHER_PRODUCT and _mentions(text, name)
+        name for name, category in rules.answers.items() if category == OTHER_PRODUCT and _mentions(text, name)
     )
     category = rules.answers.get(_key(answer)) if answer is not None else None
     flags = {"unit"} if unit else set()
@@ -221,8 +219,6 @@ def _strings(qid: str, key: str, value: object) -> list[str]:
 
 
 def _mapping(qid: str, key: str, value: object) -> dict[str, str]:
-    if not isinstance(value, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
-    ):
+    if not isinstance(value, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()):
         raise ScoringError(f"{qid}: {key!r} must map strings to strings")
     return value

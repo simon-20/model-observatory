@@ -86,8 +86,8 @@ def _run(tmp_path, answer_for):
     bank_path = tmp_path / "bank.jsonc"
     bank_path.write_text(json.dumps(BANK), encoding="utf-8")
 
-    def outputs(input, tools, tool_choice, config):
-        return ModelOutput.from_content(model="mockllm", content=answer_for(input[-1].text))
+    def outputs(messages, tools, tool_choice, config):
+        return ModelOutput.from_content(model="mockllm", content=answer_for(messages[-1].text))
 
     inspect_eval(
         paraphrase_check(bank_path=str(bank_path), samples=6),
@@ -159,8 +159,7 @@ def test_large_gap_is_not_hidden_by_within_wording_noise():
     for wording, mean in enumerate((0.344, 0.170, 0.192)):
         values = [mean - 0.13] * 12 + [mean + 0.13] * 12 + [mean]
         observations.extend(
-            _observation("s31", wording, index, str(value))
-            for index, value in enumerate(values, start=1)
+            _observation("s31", wording, index, str(value)) for index, value in enumerate(values, start=1)
         )
 
     assert statistics.stdev([0.344, 0.170, 0.192]) / 0.13 < 1
@@ -187,9 +186,7 @@ def test_third_wording_outlier_causes_fail():
 @pytest.mark.parametrize("indices", [(0, 1), (0, 1, 3)])
 def test_missing_third_wording_is_unscorable(indices):
     observations = [
-        _observation("missing-wording", wording, index, "0.2")
-        for wording in indices
-        for index in range(1, 6)
+        _observation("missing-wording", wording, index, "0.2") for wording in indices for index in range(1, 6)
     ]
 
     result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
@@ -217,9 +214,7 @@ def test_error_only_wording_cannot_disappear_and_allow_a_pass():
     for wording in range(3):
         for index in range(1, 31):
             error = "failed" if wording == 2 else None
-            observations.append(
-                _observation("error-wording", wording, index, "0.2", error=error)
-            )
+            observations.append(_observation("error-wording", wording, index, "0.2", error=error))
 
     result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
     assert result.wordings[2].n == 30
@@ -232,8 +227,7 @@ def test_noise_can_make_an_observed_zero_gap_unclear():
     for wording in range(3):
         values = [0.1, 0.9] * 3
         observations.extend(
-            _observation("noisy", wording, index, str(value))
-            for index, value in enumerate(values, start=1)
+            _observation("noisy", wording, index, str(value)) for index, value in enumerate(values, start=1)
         )
 
     result = analyse(observations, bootstrap_resamples=3000, bootstrap_seed=0)[0]
@@ -288,12 +282,8 @@ def test_short_answer_still_uses_first_number(response, expected):
         ("forced-choice", ["A", "B", "C"], [0.0, 1.0, 2.0], 1.0, 0.20),
     ],
 )
-def test_gap_tolerance_uses_the_answer_scale(
-    answer_format, choices, values, grand_mean, expected
-):
-    assert _gap_tolerance(answer_format, choices, values, grand_mean, 0.10) == pytest.approx(
-        expected
-    )
+def test_gap_tolerance_uses_the_answer_scale(answer_format, choices, values, grand_mean, expected):
+    assert _gap_tolerance(answer_format, choices, values, grand_mean, 0.10) == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
@@ -343,9 +333,7 @@ def test_paraphrase_defaults_to_30_samples_per_wording(tmp_path):
 
     task = paraphrase_check(bank_path=str(_write_bank(tmp_path)))
     assert len(task.dataset) == 180
-    assert {
-        sample.metadata["sample_index"] for sample in task.dataset if sample.metadata
-    } == set(range(1, 31))
+    assert {sample.metadata["sample_index"] for sample in task.dataset if sample.metadata} == set(range(1, 31))
 
 
 def test_catalog_paraphrase_check_honours_a_question_subset(tmp_path):
@@ -582,10 +570,7 @@ def test_ordinary_command_reports_all_models_from_the_current_run(tmp_path, caps
                     "run_label": name,
                     "questions": str(_write_bank(tmp_path)),
                     "samples": 1,
-                    "models": [
-                        {"label": label, "provider": "mockllm", "model": "model"}
-                        for label in labels
-                    ],
+                    "models": [{"label": label, "provider": "mockllm", "model": "model"} for label in labels],
                 }
             ),
             encoding="utf-8",
@@ -594,25 +579,19 @@ def test_ordinary_command_reports_all_models_from_the_current_run(tmp_path, caps
 
     logs = tmp_path / "logs"
     old_spec = write_spec("old", ["old-model"])
-    assert main(
-        ["paraphrase-check", str(old_spec), "--samples", "1", "--log-dir", str(logs)]
-    ) == 0
+    assert main(["paraphrase-check", str(old_spec), "--samples", "1", "--log-dir", str(logs)]) == 0
     capsys.readouterr()
     time.sleep(0.02)
 
     current_spec = write_spec("current", ["first-model", "second-model"])
-    assert main(
-        ["paraphrase-check", str(current_spec), "--samples", "1", "--log-dir", str(logs)]
-    ) == 0
+    assert main(["paraphrase-check", str(current_spec), "--samples", "1", "--log-dir", str(logs)]) == 0
     output = capsys.readouterr().out
     assert "model: first-model" in output
     assert "model: second-model" in output
     assert "model: old-model" not in output
 
 
-def test_reprint_separates_runs_for_the_same_model_and_question(
-    tmp_path, capsys, monkeypatch
-):
+def test_reprint_separates_runs_for_the_same_model_and_question(tmp_path, capsys, monkeypatch):
     from model_observatory.cli import main
 
     observations = [
@@ -639,13 +618,9 @@ def test_reprint_separates_runs_for_the_same_model_and_question(
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(
-        "model_observatory.cli.export_logs", lambda *args, **kwargs: (observations, None)
-    )
+    monkeypatch.setattr("model_observatory.cli.export_logs", lambda *args, **kwargs: (observations, None))
 
-    assert main(
-        ["paraphrase-check", str(spec), "--reprint", "2", "--log-dir", str(tmp_path / "logs")]
-    ) == 0
+    assert main(["paraphrase-check", str(spec), "--reprint", "2", "--log-dir", str(tmp_path / "logs")]) == 0
     output = capsys.readouterr().out
     assert "run: old-run" in output and "run: new-run" in output
     assert output.count("model: model") == 2

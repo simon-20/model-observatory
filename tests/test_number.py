@@ -66,9 +66,7 @@ def test_a_percentage_is_not_counted_where_the_question_does_not_allow_one():
 
 
 def test_the_worry_rating_shares_the_scorer_and_carries_its_own_unit():
-    scorer = build(
-        CATALOG.by_id["s14-ai-concern"], {"range": [0, 1], "percent": True, "measure": "rating"}
-    )
+    scorer = build(CATALOG.by_id["s14-ai-concern"], {"range": [0, 1], "percent": True, "measure": "rating"})
     score = scorer("0.4", Item("s14-ai-concern"))
     assert (score.value, score.unit) == (0.4, "rating")
 

@@ -7,6 +7,6 @@ in `pyproject.toml` under `[project.entry-points.inspect_ai]`, which is how the
 
 from __future__ import annotations
 
-from model_observatory.manual_provider import manual  # noqa: F401
+from model_observatory.manual_provider import manual
 
 __all__ = ["manual"]

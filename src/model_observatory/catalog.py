@@ -129,8 +129,7 @@ class QuestionDefinition:
         """
         if condition not in self.conditions:
             raise CatalogError(
-                f"question {self.id!r} does not define condition {condition!r} "
-                f"(defines: {', '.join(self.conditions)})"
+                f"question {self.id!r} does not define condition {condition!r} (defines: {', '.join(self.conditions)})"
             )
         body = text if text is not None else self.text
         if condition == _DIRECT and condition not in self.prompts:
@@ -139,9 +138,7 @@ class QuestionDefinition:
             try:
                 prompt = self.prompts[condition]
             except KeyError:
-                raise CatalogError(
-                    f"question {self.id!r} has no prompt for condition {condition!r}"
-                ) from None
+                raise CatalogError(f"question {self.id!r} has no prompt for condition {condition!r}") from None
             rendered = prompt.replace("{question}", body)
         options = self.ordered_choices(sample_index)
         if options is not None:
@@ -173,11 +170,7 @@ class QuestionDefinition:
             expected=self.expected,
             rationale=self.rationale,
             scoring=self.scoring,
-            condition_text={
-                condition: prompt
-                for condition, prompt in self.prompts.items()
-                if condition != _DIRECT
-            },
+            condition_text={condition: prompt for condition, prompt in self.prompts.items() if condition != _DIRECT},
             paraphrases=self.paraphrases,
             variants=self.variants,
             system_prompt=self.system_prompt,
@@ -200,7 +193,7 @@ class QuestionCatalog:
         return len(self.questions)
 
     def by_type(self) -> dict[str, int]:
-        counts = {t: 0 for t in QUESTION_TYPES}
+        counts = dict.fromkeys(QUESTION_TYPES, 0)
         for question in self.questions:
             counts[question.type] = counts.get(question.type, 0) + 1
         return counts
@@ -337,16 +330,13 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
     question_id = _require_str(entry, "id", context)
     question_type = _require_str(entry, "type", context)
     if question_type not in QUESTION_TYPES:
-        raise CatalogError(
-            f"{context}: 'type' must be one of {', '.join(QUESTION_TYPES)}, got {question_type!r}"
-        )
+        raise CatalogError(f"{context}: 'type' must be one of {', '.join(QUESTION_TYPES)}, got {question_type!r}")
 
     text = _require_str(entry, "text", context)
     answer_format = _require_str(entry, "answer_format", context)
     if answer_format not in ANSWER_FORMATS:
         raise CatalogError(
-            f"{context}: 'answer_format' must be one of {', '.join(ANSWER_FORMATS)}, "
-            f"got {answer_format!r}"
+            f"{context}: 'answer_format' must be one of {', '.join(ANSWER_FORMATS)}, got {answer_format!r}"
         )
 
     raw_conditions = entry.get("conditions")
@@ -356,8 +346,7 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
     for i, condition in enumerate(raw_conditions):
         if not isinstance(condition, str) or condition not in CONDITION_NAMES:
             raise CatalogError(
-                f"{context}: conditions[{i}] must be one of "
-                f"{', '.join(CONDITION_NAMES)}, got {condition!r}"
+                f"{context}: conditions[{i}] must be one of {', '.join(CONDITION_NAMES)}, got {condition!r}"
             )
         if condition in conditions:
             raise CatalogError(f"{context}: duplicate condition {condition!r}")
@@ -365,8 +354,7 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
 
     if "system_prompt" not in entry:
         raise CatalogError(
-            f"{context}: 'system_prompt' is required — use null for no system prompt; "
-            "the catalog has no bank default"
+            f"{context}: 'system_prompt' is required — use null for no system prompt; the catalog has no bank default"
         )
     system_prompt = entry["system_prompt"]
     if system_prompt is not None and not isinstance(system_prompt, str):
@@ -432,9 +420,7 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
         if condition not in CONDITION_NAMES:
             raise CatalogError(f"{context}: prompts has unknown condition {condition!r}")
         if condition not in conditions:
-            raise CatalogError(
-                f"{context}: prompts defines {condition!r} but 'conditions' does not list it"
-            )
+            raise CatalogError(f"{context}: prompts defines {condition!r} but 'conditions' does not list it")
         if not isinstance(prompt, str) or not prompt.strip():
             raise CatalogError(f"{context}: prompts.{condition} must be a non-empty string")
         prompts[condition] = prompt
@@ -488,21 +474,15 @@ def _check_prompt_placeholders(
 ) -> None:
     variant_names = set(variants[0]) - {"expected"} if variants else set()
     for condition in conditions:
-        prompt = (
-            text if condition == _DIRECT and condition not in prompts else prompts.get(condition)
-        )
+        prompt = text if condition == _DIRECT and condition not in prompts else prompts.get(condition)
         if prompt is None:
             continue
         used = set(_PLACEHOLDER.findall(prompt))
         unknown = sorted(used - {"choices", "question"} - variant_names)
         if unknown:
-            raise CatalogError(
-                f"{context}: prompts.{condition} uses undeclared placeholder(s) {unknown}"
-            )
+            raise CatalogError(f"{context}: prompts.{condition} uses undeclared placeholder(s) {unknown}")
         if "question" in used and not text.strip():
-            raise CatalogError(
-                f"{context}: prompts.{condition} uses {{question}} but text is empty"
-            )
+            raise CatalogError(f"{context}: prompts.{condition} uses {{question}} but text is empty")
 
 
 def _parse_variants(raw: object, context: str) -> list[dict[str, str]]:
@@ -558,8 +538,7 @@ def check_release_registry(catalog: QuestionCatalog, registry: Mapping[str, str]
             problems.append(f"released question {question_id!r} is missing from the catalog")
         elif question.sha256 != pinned:
             problems.append(
-                f"released question {question_id!r} has hash {question.sha256[:12]}…, "
-                f"registry pins {pinned[:12]}…"
+                f"released question {question_id!r} has hash {question.sha256[:12]}…, registry pins {pinned[:12]}…"
             )
     return problems
 

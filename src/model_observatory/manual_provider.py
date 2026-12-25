@@ -68,7 +68,7 @@ API_FIELDS_UNAVAILABLE = (
 CellKey = tuple[str, str, int]
 
 
-class ManualDataMissing(Exception):
+class ManualDataMissingError(Exception):
     """No hand-collected observation exists yet for this cell."""
 
 
@@ -209,7 +209,7 @@ class ManualModelAPI(ModelAPI):
             # nothing in Inspect, so an empty output would be indistinguishable
             # from a model that genuinely answered with nothing. ModelAPI.should_retry
             # defaults to False, so this is not retried.
-            raise ManualDataMissing(
+            raise ManualDataMissingError(
                 f"no hand-collected response for question={key[0]!r} "
                 f"condition={key[1]!r} sample={key[2]} in {self.transcript}"
             )
@@ -280,23 +280,16 @@ def _verify_hashes(cell: dict[str, Any], record: ManualRecord, transcript: str) 
     expected_prompt = cell.get("prompt_sha256")
     if expected_question is None and expected_prompt is None:
         return
-    key = (
-        f"question={record.question_id!r} condition={record.condition!r} "
-        f"sample={record.sample_index}"
-    )
+    key = f"question={record.question_id!r} condition={record.condition!r} sample={record.sample_index}"
     if not record.question_sha256 or not record.prompt_sha256:
         raise ManualTranscriptError(
             f"{transcript}: {key} has no question_sha256/prompt_sha256 — a catalog run "
             "requires both, so a pasted answer cannot be attributed to a different prompt"
         )
     if record.question_sha256 != expected_question:
-        raise ManualTranscriptError(
-            f"{transcript}: {key} question_sha256 does not match the selected question"
-        )
+        raise ManualTranscriptError(f"{transcript}: {key} question_sha256 does not match the selected question")
     if record.prompt_sha256 != expected_prompt:
-        raise ManualTranscriptError(
-            f"{transcript}: {key} prompt_sha256 does not match the rendered prompt"
-        )
+        raise ManualTranscriptError(f"{transcript}: {key} prompt_sha256 does not match the rendered prompt")
 
 
 def _cell_from_input(input: list[ChatMessage]) -> dict[str, Any]:

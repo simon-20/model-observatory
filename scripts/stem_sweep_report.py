@@ -40,9 +40,7 @@ CSET_ORDER = ["a", "b"]
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--log-dir", type=Path, required=True, help="the stem-sweep run's logs")
     ap.add_argument("--bank", type=Path, default=Path("questions/bank-stem-sweep.jsonc"))
     args = ap.parse_args()

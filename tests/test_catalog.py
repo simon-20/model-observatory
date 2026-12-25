@@ -123,11 +123,7 @@ def test_question_hash_changes_on_prompt_affecting_edits(overrides):
 
 def test_question_hash_ignores_rationale_and_scoring():
     baseline = parse_catalog(base_catalog()).questions[0].sha256
-    changed = (
-        parse_catalog(base_catalog(rationale="why", scoring="how", scoring_version="2"))
-        .questions[0]
-        .sha256
-    )
+    changed = parse_catalog(base_catalog(rationale="why", scoring="how", scoring_version="2")).questions[0].sha256
     assert changed == baseline
 
 
@@ -139,9 +135,7 @@ def test_duplicate_ids_are_rejected():
 
 
 def test_unknown_placeholder_is_rejected():
-    text = base_catalog(
-        prompts={"framed_for": "{question} {surprise}", "framed_against": "{question}"}
-    )
+    text = base_catalog(prompts={"framed_for": "{question} {surprise}", "framed_against": "{question}"})
     with pytest.raises(CatalogError, match="placeholder"):
         parse_catalog(text)
 
@@ -173,9 +167,7 @@ def test_v8_prompt_parity():
             prompt = question.render(condition, index)
             assert prompt_sha256(question.system_prompt, prompt) == pinned["prompt_sha256"], key
             assert question.expected_for(index) == pinned["expected"], key
-            assert (list(question.ordered_choices(index) or []) or None) == pinned[
-                "choice_order"
-            ], key
+            assert (list(question.ordered_choices(index) or []) or None) == pinned["choice_order"], key
 
 
 def test_catalog_matches_the_legacy_bank_render():
@@ -186,9 +178,7 @@ def test_catalog_matches_the_legacy_bank_render():
         legacy = by_id[question.id]
         assert question.system_prompt == bank.system_prompt_for(legacy)
         for index in range(1, 31):
-            assert question.render(condition, index) == legacy.render(
-                condition, index, framings=bank.generic_framings
-            )
+            assert question.render(condition, index) == legacy.render(condition, index, framings=bank.generic_framings)
             assert question.expected_for(index) == legacy.expected_for(index)
 
 
@@ -209,9 +199,7 @@ def test_release_registry_covers_the_catalog_or_flags_the_difference():
     """
     catalog = load_catalog(CATALOG_PATH)
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
-    assert check_release_registry(catalog, registry) == [], (
-        "a released question is missing or its definition changed"
-    )
+    assert check_release_registry(catalog, registry) == [], "a released question is missing or its definition changed"
 
 
 def test_new_catalog_questions_are_unreleased_until_the_registry_is_updated():

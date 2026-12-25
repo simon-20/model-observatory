@@ -253,9 +253,7 @@ for _provider, _native_tiers in _NATIVE_PROVIDER_TIERS.items():
 #: here (slug `<provider>/<model>`), including its exact `:batch` sibling rate.
 _PRICE_MIRROR = "openrouter"
 
-TIERS: tuple[str, ...] = tuple(
-    sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers})
-)
+TIERS: tuple[str, ...] = tuple(sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers}))
 
 
 def reload_prices() -> None:
@@ -518,9 +516,7 @@ def estimate(
             raise CostError("model_count must be >= 1")
         if total_price is None:
             raise CostError("give --price-total when using --models")
-        entries = [
-            Price(f"model {i + 1}", "assumed", None, None, total_price) for i in range(model_count)
-        ]
+        entries = [Price(f"model {i + 1}", "assumed", None, None, total_price) for i in range(model_count)]
     else:
         raise CostError("name at least one model, or give --models with --price-total")
 
@@ -638,10 +634,7 @@ def format_price_table(provider: str | None = None, contains: str | None = None)
         if p.total is not None:
             rows.append(f"  {p.provider:<11} {p.label:<{width}}  ${p.total:>8.2f}  (total *)")
         else:
-            rows.append(
-                f"  {p.provider:<11} {p.label:<{width}}  "
-                f"${p.price_in:>8.2f} in  ${p.price_out:>8.2f} out"
-            )
+            rows.append(f"  {p.provider:<11} {p.label:<{width}}  ${p.price_in:>8.2f} in  ${p.price_out:>8.2f} out")
     rows += ["", "* a published input+output total, split at the assumed ratio when costed"]
     return "\n".join(rows)
 
@@ -697,9 +690,7 @@ def fetch_mistral_prices() -> dict[str, dict[str, float]]:
     actually serves is resolved to its billing model's price, so a spec entry
     under an alias is priced rather than falling through to another provider.
     """
-    request = urllib.request.Request(
-        MISTRAL_PRICING_URL, headers={"User-Agent": "model-observatory"}
-    )
+    request = urllib.request.Request(MISTRAL_PRICING_URL, headers={"User-Agent": "model-observatory"})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
         html = response.read().decode("utf-8", errors="replace")
     published = parse_mistral_pricing(html)
@@ -822,7 +813,7 @@ def parse_meta_pricing(markdown: str) -> dict[str, dict[str, float]]:
     """
     models: dict[str, dict[str, float]] = {}
     for section in re.split(r"\n### ", markdown)[1:]:
-        heading, _, body = section.partition("\n")
+        body = section.partition("\n")[2]
         ids = _meta_model_ids(body)
         if not ids:
             continue
@@ -867,9 +858,7 @@ def _first_markdown_table(body: str) -> tuple[list[str], list[str]] | None:
     return header, body_rows
 
 
-def _meta_token_rates(
-    header: list[str], rows: list[str], *, contributor: bool = False
-) -> dict[str, float] | None:
+def _meta_token_rates(header: list[str], rows: list[str], *, contributor: bool = False) -> dict[str, float] | None:
     """The input and output rates from the mode column that applies.
 
     A table with a mode column uses the one for this model: Contributor for a
@@ -929,14 +918,12 @@ def refresh_prices(
             continue
         models[model["id"]] = {"in": round(price_in * 1e6, 4), "out": round(price_out * 1e6, 4)}
 
-    today = datetime.date.today().isoformat()
+    today = datetime.datetime.now(datetime.UTC).date().isoformat()
     raw["as_at"] = today
     raw["providers"]["openrouter"]["models"] = dict(sorted(models.items()))
     raw["providers"]["openrouter"]["as_at"] = today
     if doubleword:
-        raw["providers"]["doubleword"]["models"] = {
-            k: round(float(v), 4) for k, v in sorted(doubleword.items())
-        }
+        raw["providers"]["doubleword"]["models"] = {k: round(float(v), 4) for k, v in sorted(doubleword.items())}
         raw["providers"]["doubleword"]["as_at"] = today
     if venice:
         raw["providers"]["venice"] = {
@@ -966,8 +953,7 @@ def refresh_prices(
             "source": META_PRICING_URL,
             "tiers": {"standard": 1.0},
             "models": {
-                k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)}
-                for k, v in sorted(meta.items())
+                k: {"in": round(float(v["in"]), 4), "out": round(float(v["out"]), 4)} for k, v in sorted(meta.items())
             },
         }
     PRICES_PATH.write_text(json.dumps(raw, indent=1) + "\n", encoding="utf-8")
@@ -1104,9 +1090,7 @@ def _attributed(price: Price, *, developer: str | None) -> Price:
     )
 
 
-def resolve_spec_model(
-    provider: str, service: str | None, model: str, label: str | None = None
-) -> tuple[Price, str]:
+def resolve_spec_model(provider: str, service: str | None, model: str, label: str | None = None) -> tuple[Price, str]:
     """Map a spec entry onto a priced model, preferring an exact provider scope.
 
     The returned `Price` records the vendor whose price list supplied it — a
@@ -1180,9 +1164,7 @@ def estimate_spec(
             )
             continue
         try:
-            price, priced_as = resolve_spec_model(
-                model.provider, model.service, model.model, model.label
-            )
+            price, priced_as = resolve_spec_model(model.provider, model.service, model.model, model.label)
         except CostError as exc:
             out.append(
                 SpecModelCost(
@@ -1215,9 +1197,7 @@ def estimate_spec(
             discount = 1.0
         else:
             discount = discount_for(serving_provider(model.provider, model.service), model_tier)
-        usd = (
-            (calls * input_tokens / 1e6) * rate_in + (calls * output_tokens / 1e6) * rate_out
-        ) * discount
+        usd = ((calls * input_tokens / 1e6) * rate_in + (calls * output_tokens / 1e6) * rate_out) * discount
         out.append(
             SpecModelCost(
                 model.label,
@@ -1281,18 +1261,13 @@ def sensitivity(
     return [
         (
             cells,
-            [
-                (samples, estimate(cells=cells, samples=samples, **kwargs).usd_per_month)
-                for samples in sample_counts
-            ],
+            [(samples, estimate(cells=cells, samples=samples, **kwargs).usd_per_month) for samples in sample_counts],
         )
         for cells in cell_counts
     ]
 
 
-def format_sensitivity(
-    rows: list[tuple[int, list[tuple[int, float]]]], sample_counts: list[int]
-) -> str:
+def format_sensitivity(rows: list[tuple[int, list[tuple[int, float]]]], sample_counts: list[int]) -> str:
     header = "cells | " + " | ".join(f"n={n:<7}" for n in sample_counts)
     out = [header, "-" * len(header)]
     for cells, row in rows:

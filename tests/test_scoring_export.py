@@ -93,14 +93,12 @@ def test_export_writes_each_row_s_score_and_the_registry_hash(project, capsys):
 
 def test_export_refuses_to_run_without_a_registry(project, capsys):
     argv = ["export", str(project / "logs"), "--scoring", str(project / "missing.jsonc")]
-    assert cli.main(argv + ["--catalog", str(project / "catalog.jsonc")]) == 2
+    assert cli.main([*argv, "--catalog", str(project / "catalog.jsonc")]) == 2
     assert "missing.jsonc not found" in capsys.readouterr().err
 
 
 def observation_and_registry(project, entry=NUMBER):
-    registry = load_registry(
-        write_registry(project, entry), load_catalog(project / "catalog.jsonc")
-    )
+    registry = load_registry(write_registry(project, entry), load_catalog(project / "catalog.jsonc"))
     observations, _ = export_logs(project / "logs")
     return next(o for o in observations if o.kind == "experiment"), registry
 

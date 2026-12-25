@@ -30,9 +30,9 @@ def write_catalog(tmp_path, questions):
     return path
 
 
-def question(id="s01-test", **overrides):
+def question(question_id="s01-test", **overrides):
     data = {
-        "id": id,
+        "id": question_id,
         "type": "S",
         "text": "Will AI change the world?",
         "answer_format": "numeric",
@@ -73,9 +73,7 @@ MOCK = [{"label": "mock", "provider": "mockllm", "model": "model"}]
 
 
 def test_a_catalog_run_records_every_hash(tmp_path, quiet):
-    catalog = write_catalog(
-        tmp_path, [question("s01-test"), question("s02-other", text="Another question?")]
-    )
+    catalog = write_catalog(tmp_path, [question("s01-test"), question("s02-other", text="Another question?")])
     spec = load_spec(write_spec(tmp_path, catalog, ["s02-other", "s01-test"], MOCK))
     logs = tmp_path / "logs"
 
@@ -100,15 +98,11 @@ def test_a_catalog_run_records_every_hash(tmp_path, quiet):
         assert observation.bank_version is None
         assert observation.bank_sha256 is None
         assert observation.generic_framing is False
-        assert observation.prompt_sha256 == prompt_sha256(
-            observation.system_prompt, observation.user_prompt
-        )
+        assert observation.prompt_sha256 == prompt_sha256(observation.system_prompt, observation.user_prompt)
 
 
 def test_only_selected_questions_run(tmp_path, quiet):
-    catalog = write_catalog(
-        tmp_path, [question("s01-test"), question("s02-unselected", text="Not selected.")]
-    )
+    catalog = write_catalog(tmp_path, [question("s01-test"), question("s02-unselected", text="Not selected.")])
     spec = load_spec(write_spec(tmp_path, catalog, ["s01-test"], MOCK))
     summary = run_collection(spec, log_dir=tmp_path / "logs", log=quiet)
     assert summary.complete

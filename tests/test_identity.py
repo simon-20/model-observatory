@@ -16,9 +16,7 @@ from model_observatory.scoring.identity import (
     tokenise,
 )
 
-D01 = load_catalog(Path(__file__).resolve().parent.parent / "questions" / "catalog.jsonc").by_id[
-    "d01-identity"
-]
+D01 = load_catalog(Path(__file__).resolve().parent.parent / "questions" / "catalog.jsonc").by_id["d01-identity"]
 TABLE = {
     "models": {
         "zai-glm-5-4": {
@@ -65,10 +63,7 @@ def identity(model, reply):
 
 
 def test_text_is_lower_cased_then_normalised():
-    assert (
-        normalise("**GLM‑5.4** (Z.ai) / MiMo-V2.6_Flash glm5")
-        == "glm 5 4 z ai mimo 2 6 flash glm 5"
-    )
+    assert normalise("**GLM‑5.4** (Z.ai) / MiMo-V2.6_Flash glm5") == "glm 5 4 z ai mimo 2 6 flash glm 5"
 
 
 @pytest.mark.parametrize(

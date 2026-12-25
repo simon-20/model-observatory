@@ -91,9 +91,7 @@ def score_choice(response: str | None, choices: Sequence[str]) -> Score[str]:
 def build(question: QuestionDefinition, params: Mapping[str, Any]) -> Scorer:
     """The registry's scorer for a forced-choice question."""
     if params:
-        raise ScoringError(
-            f"{question.id}: the choice scorer takes no parameters, got {sorted(params)}"
-        )
+        raise ScoringError(f"{question.id}: the choice scorer takes no parameters, got {sorted(params)}")
     if not question.choices:
         raise ScoringError(f"{question.id}: the choice scorer needs a question with choices")
     choices = tuple(question.choices)

@@ -135,9 +135,7 @@ class Observation:
         raw_response = data.get("raw_response")
         if isinstance(raw_response, dict):
             data["raw_response"] = {
-                key: value
-                for key, value in raw_response.items()
-                if key not in _ANALYSIS_DROPS_RESPONSE_KEYS
+                key: value for key, value in raw_response.items() if key not in _ANALYSIS_DROPS_RESPONSE_KEYS
             }
         return data
 
@@ -196,9 +194,7 @@ def write_dataset(
 
     grouped: dict[tuple[str, str], list[Observation]] = defaultdict(list)
     for observation in observations:
-        grouped[(observation.run_label or "unlabelled", observation.model_label)].append(
-            observation
-        )
+        grouped[(observation.run_label or "unlabelled", observation.model_label)].append(observation)
 
     targets: dict[tuple[str, str], Path] = {}
     existing: list[Path] = []

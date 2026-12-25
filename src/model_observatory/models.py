@@ -119,8 +119,7 @@ def build_model(spec: ModelSpec, run: RunSpec) -> Model:
     api_key = os.environ.get(env_var) if env_var else None
     if env_var and not api_key and spec.provider not in KEYLESS_PROVIDERS:
         raise ModelBuildError(
-            f"model {spec.label!r}: {env_var} is not set, so calls to "
-            f"{spec.model_string} would fail"
+            f"model {spec.label!r}: {env_var} is not set, so calls to {spec.model_string} would fail"
         )
 
     try:

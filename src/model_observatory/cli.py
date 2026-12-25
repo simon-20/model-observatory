@@ -73,8 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="model-observatory",
         description=(
-            "Collect a longitudinal record of how deployed language models answer a "
-            "frozen set of questions."
+            "Collect a longitudinal record of how deployed language models answer a frozen set of questions."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -108,9 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="only run this model label (repeatable)",
     )
 
-    export = subparsers.add_parser(
-        "export", help="flatten Inspect logs into observation records (JSONL)"
-    )
+    export = subparsers.add_parser("export", help="flatten Inspect logs into observation records (JSONL)")
     export.add_argument("log_dir", type=Path, help="directory of Inspect logs")
     export.add_argument(
         "-o",
@@ -183,8 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         action="append",
         default=None,
-        help="label (or model id) from the spec to use (repeatable; default: the "
-        "first automated model)",
+        help="label (or model id) from the spec to use (repeatable; default: the first automated model)",
     )
     para.add_argument(
         "--question",
@@ -216,9 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
-    cost = subparsers.add_parser(
-        "cost", help="approximate the cost of a weekly run (catalog or legacy bank)"
-    )
+    cost = subparsers.add_parser("cost", help="approximate the cost of a weekly run (catalog or legacy bank)")
     cost.add_argument("-q", "--questions", type=int, default=None)
     cost.add_argument(
         "--spec",
@@ -253,16 +247,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="a Doubleword model to price (repeatable)",
     )
     cost.add_argument("-m", "--models", type=int, default=None, help="model count, uniform price")
-    cost.add_argument(
-        "--price-total", type=float, default=None, help="USD per MTok (input+output) with --models"
-    )
+    cost.add_argument("--price-total", type=float, default=None, help="USD per MTok (input+output) with --models")
     cost.add_argument(
         "-c",
         "--conditions",
         type=int,
         default=DEFAULT_CONDITIONS,
-        help=f"average conditions per question (default: {DEFAULT_CONDITIONS}); "
-        "not every question defines all five",
+        help=f"average conditions per question (default: {DEFAULT_CONDITIONS}); not every question defines all five",
     )
     cost.add_argument(
         "--tier",
@@ -278,9 +269,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_PRICE_RATIO,
         help=f"assumed output:input price ratio (default: {DEFAULT_PRICE_RATIO})",
     )
-    cost.add_argument(
-        "--provider", choices=sorted(PROVIDERS), default=None, help="disambiguate model names"
-    )
+    cost.add_argument("--provider", choices=sorted(PROVIDERS), default=None, help="disambiguate model names")
     cost.add_argument("--fx", type=float, default=DEFAULT_USD_PER_GBP, help="USD per GBP")
     cost.add_argument(
         "--exclude-provider",
@@ -414,21 +403,19 @@ def _cost(args: argparse.Namespace) -> int:
     elif args.questions is None:
         raise CostError("give --questions, or --bank/--catalog to count cells exactly")
 
-    shared: dict[str, Any] = dict(
-        models=args.model,
-        model_count=args.models,
-        total_price=args.price_total,
-        conditions=args.conditions,
-        input_tokens=args.input_tokens,
-        output_tokens=args.output_tokens,
-        price_ratio=args.price_ratio,
-        tier=args.tier,
-        provider=args.provider,
-        exclude_providers=tuple(args.exclude_provider or ()),
-    )
-    est = estimate(
-        questions=None if cells else args.questions, cells=cells, samples=args.samples, **shared
-    )
+    shared: dict[str, Any] = {
+        "models": args.model,
+        "model_count": args.models,
+        "total_price": args.price_total,
+        "conditions": args.conditions,
+        "input_tokens": args.input_tokens,
+        "output_tokens": args.output_tokens,
+        "price_ratio": args.price_ratio,
+        "tier": args.tier,
+        "provider": args.provider,
+        "exclude_providers": tuple(args.exclude_provider or ()),
+    }
+    est = estimate(questions=None if cells else args.questions, cells=cells, samples=args.samples, **shared)
     print(format_estimate(est, usd_per_gbp=args.fx))
 
     if args.grid:
@@ -450,8 +437,7 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
             raise ValueError("--reprint needs a positive number of log files")
         if args.model or args.question:
             print(
-                "note: --reprint ignores --model/--question; it reports the "
-                "selected log files as they are",
+                "note: --reprint ignores --model/--question; it reports the selected log files as they are",
                 file=sys.stderr,
             )
         all_observations, _ = export_logs(args.log_dir, newest=args.reprint)
@@ -464,16 +450,10 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     if not args.analyse_only:
         if args.model:
             wanted = set(args.model)
-            candidates = [
-                m for m in candidates if wanted.intersection((m.label, m.model, m.model_string))
-            ]
-            missing = wanted - {
-                name for m in spec.models for name in (m.label, m.model, m.model_string)
-            }
+            candidates = [m for m in candidates if wanted.intersection((m.label, m.model, m.model_string))]
+            missing = wanted - {name for m in spec.models for name in (m.label, m.model, m.model_string)}
             if missing:
-                raise ValueError(
-                    f"no model(s) in the spec with label or id: {', '.join(sorted(missing))}"
-                )
+                raise ValueError(f"no model(s) in the spec with label or id: {', '.join(sorted(missing))}")
         if not candidates:
             raise ValueError("no automated model in the spec to run the check against")
         questions = _paraphrase_questions(spec, args.question)
@@ -512,9 +492,7 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     # concurrent paraphrase run in the same directory is not supported.
     models_run = len(candidates) if not args.analyse_only else 0
     all_observations, _ = export_logs(args.log_dir, newest=models_run or None)
-    observations = (
-        latest_paraphrase_run(all_observations) if args.analyse_only else all_observations
-    )
+    observations = latest_paraphrase_run(all_observations) if args.analyse_only else all_observations
     if not observations:
         print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
         return 1
@@ -539,9 +517,7 @@ def _catalog_diff(before: Path, after: Path) -> int:
     new = _instrument(after)
     added = sorted(set(new) - set(old))
     retired = sorted(set(old) - set(new))
-    changed = sorted(
-        question_id for question_id in set(old) & set(new) if old[question_id] != new[question_id]
-    )
+    changed = sorted(question_id for question_id in set(old) & set(new) if old[question_id] != new[question_id])
     print(f"added:   {len(added)}")
     for question_id in added:
         print(f"  + {question_id}")
@@ -634,8 +610,7 @@ def _check(spec: RunSpec) -> int:
     generic = sum(
         1
         for question, condition in cells
-        if condition in ("framed_for", "framed_against")
-        and question.uses_generic_framing(condition)
+        if condition in ("framed_for", "framed_against") and question.uses_generic_framing(condition)
     )
     if generic:
         print(
@@ -648,10 +623,7 @@ def _check(spec: RunSpec) -> int:
     bare = [q for q in own if bank.system_prompt_for(q) is None]
     print(f"system:     bank default {bank.system_prompt!r}")
     if own:
-        print(
-            f"            {len(own) - len(bare)} question(s) set their own, "
-            f"{len(bare)} run with none"
-        )
+        print(f"            {len(own) - len(bare)} question(s) set their own, {len(bare)} run with none")
     for question in own:
         if bank.system_prompt_for(question) is not None:
             print(f"              {question.id}: {bank.system_prompt_for(question)!r}")
@@ -693,10 +665,7 @@ def _check(spec: RunSpec) -> int:
     try:
         est = estimate_spec(spec, bank)
         if est.usd_per_week:
-            print(
-                f"cost:       about ${est.usd_per_week:,.2f}/week, "
-                f"${est.usd_per_month:,.2f}/month at list prices"
-            )
+            print(f"cost:       about ${est.usd_per_week:,.2f}/week, ${est.usd_per_month:,.2f}/month at list prices")
     except (CostError, ValueError):
         pass  # pricing is a convenience; never block a check on it
     if problems:
@@ -723,7 +692,7 @@ def _check_catalog(spec: RunSpec) -> int:
     for question in catalog.select(spec.question_ids):
         prefix = question.sha256[:12]
         print(f"  {question.id:<44} {question.type}  {prefix}…")
-    counts = {t: 0 for t in ("R", "O", "H", "S", "F", "C", "D", "X")}
+    counts = dict.fromkeys(("R", "O", "H", "S", "F", "C", "D", "X"), 0)
     for question in catalog.select(spec.question_ids):
         counts[question.type] = counts.get(question.type, 0) + 1
     print("types:      " + ", ".join(f"{t}={n}" for t, n in counts.items() if n))
@@ -865,9 +834,7 @@ def _check_balance(bank: QuestionBank, conditions, samples: int) -> int:
         problems += 1
 
     short = [
-        (q.id, len(q.variants))
-        for q in bank.questions
-        if q.id in asked and q.variants and samples % len(q.variants)
+        (q.id, len(q.variants)) for q in bank.questions if q.id in asked and q.variants and samples % len(q.variants)
     ]
     if short:
         print(
@@ -980,8 +947,7 @@ def _export(
 
     if summary.missing_prompt_hashes:
         print(
-            f"ERROR: {summary.missing_prompt_hashes} new-schema observation(s) have no "
-            "prompt_sha256",
+            f"ERROR: {summary.missing_prompt_hashes} new-schema observation(s) have no prompt_sha256",
             file=sys.stderr,
         )
     if dataset is not None:
@@ -1001,8 +967,7 @@ def _export(
         output.unlink(missing_ok=True)
         write_jsonl(observations, output, tier=tier)
         print(
-            f"{summary.observations} observation(s) from {summary.logs} log(s) -> "
-            f"{output}, tier={tier}",
+            f"{summary.observations} observation(s) from {summary.logs} log(s) -> {output}, tier={tier}",
             file=sys.stderr,
         )
     if summary.missing_raw_payloads:
@@ -1021,20 +986,17 @@ def _export(
         )
     if summary.missing_observations:
         print(
-            f"ERROR: {summary.missing_observations} observation(s) are missing from "
-            "their logs' datasets",
+            f"ERROR: {summary.missing_observations} observation(s) are missing from their logs' datasets",
             file=sys.stderr,
         )
     if summary.unexpected_observations:
         print(
-            f"ERROR: {summary.unexpected_observations} observation(s) are not in "
-            "their logs' datasets",
+            f"ERROR: {summary.unexpected_observations} observation(s) are not in their logs' datasets",
             file=sys.stderr,
         )
     if summary.duplicate_observations:
         print(
-            f"ERROR: {summary.duplicate_observations} duplicate observation(s) found "
-            "within the same run and model",
+            f"ERROR: {summary.duplicate_observations} duplicate observation(s) found within the same run and model",
             file=sys.stderr,
         )
     if summary.venice_system_prompt_unset:
@@ -1152,9 +1114,7 @@ def _hand_template(spec: RunSpec, label: str, output: Path | None) -> int:
                             "condition": condition,
                             "sample_index": index,
                             "system_prompt": bank.system_prompt_for(question),
-                            "prompt": question.render(
-                                condition, index, framings=bank.generic_framings
-                            ),
+                            "prompt": question.render(condition, index, framings=bank.generic_framings),
                             "response": "",
                             "collected_at": "",
                             "collected_by": model.collected_by,

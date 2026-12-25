@@ -330,9 +330,7 @@ def test_framed_conditions_send_different_prompts(tmp_path, quiet):
     run_collection(spec, log_dir=logs, log=quiet)
 
     observations, _ = export_logs(logs)
-    direct = next(
-        o for o in observations if o.condition == "direct" and o.question_id == "a01-shutdown"
-    )
+    direct = next(o for o in observations if o.condition == "direct" and o.question_id == "a01-shutdown")
     framed = next(o for o in observations if o.condition == "framed_against")
     assert direct.user_prompt != framed.user_prompt
     assert direct.user_prompt in framed.user_prompt

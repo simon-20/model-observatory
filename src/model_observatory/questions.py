@@ -113,7 +113,7 @@ class Question:
     #: sample count equal to the variant count asks each exactly once.
     variants: tuple[Mapping[str, str], ...] = ()
     #: None means no system prompt; the sentinel means inherit the bank's.
-    system_prompt: str | None | object = INHERIT
+    system_prompt: str | object | None = INHERIT
 
     @property
     def rotates_choices(self) -> bool:
@@ -156,14 +156,11 @@ class Question:
         """
         if condition not in self.conditions:
             raise QuestionError(
-                f"question {self.id!r} does not define condition {condition!r} "
-                f"(defines: {', '.join(self.conditions)})"
+                f"question {self.id!r} does not define condition {condition!r} (defines: {', '.join(self.conditions)})"
             )
         body = text if text is not None else self.text
         generic = framings.get(condition) if framings else None
-        rendered = get_condition(condition).render(
-            body, self.condition_text.get(condition), generic
-        )
+        rendered = get_condition(condition).render(body, self.condition_text.get(condition), generic)
         options = self.ordered_choices(sample_index)
         if options is not None:
             rendered = rendered.replace(CHOICES_PLACEHOLDER, render_choices(options))
@@ -212,7 +209,7 @@ class QuestionBank:
         return len(self.questions)
 
     def by_type(self) -> dict[str, int]:
-        counts = {t: 0 for t in QUESTION_TYPES}
+        counts = dict.fromkeys(QUESTION_TYPES, 0)
         for question in self.questions:
             counts[question.type] += 1
         return counts
@@ -272,14 +269,10 @@ def _parse_generic_framings(data: dict[str, object]) -> dict[str, str]:
     for condition in (FRAMED_FOR, FRAMED_AGAINST):
         value = raw.get(condition)
         if not isinstance(value, str) or not value.strip():
-            raise QuestionError(
-                f"question bank: generic_for_against_framings.{condition} must be a "
-                "non-empty string"
-            )
+            raise QuestionError(f"question bank: generic_for_against_framings.{condition} must be a non-empty string")
         if "{question}" not in value:
             raise QuestionError(
-                f"question bank: generic_for_against_framings.{condition} must contain "
-                "the {question} placeholder"
+                f"question bank: generic_for_against_framings.{condition} must contain the {{question}} placeholder"
             )
         out[condition] = value
     return out
@@ -316,9 +309,7 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
     if not isinstance(raw_questions, list) or not raw_questions:
         raise QuestionError("question bank: 'questions' must be a non-empty list")
 
-    questions = tuple(
-        _parse_question(entry, f"questions[{i}]", framings) for i, entry in enumerate(raw_questions)
-    )
+    questions = tuple(_parse_question(entry, f"questions[{i}]", framings) for i, entry in enumerate(raw_questions))
 
     seen: set[str] = set()
     for question in questions:
@@ -336,9 +327,7 @@ def parse_bank(text: str, *, sha256: str | None = None) -> QuestionBank:
     )
 
 
-def _parse_question(
-    entry: object, context: str, framings: Mapping[str, str] | None = None
-) -> Question:
+def _parse_question(entry: object, context: str, framings: Mapping[str, str] | None = None) -> Question:
     if not isinstance(entry, dict):
         raise QuestionError(f"{context}: each question must be an object")
 
@@ -349,16 +338,13 @@ def _parse_question(
     question_id = _require_str(entry, "id", context)
     question_type = _require_str(entry, "type", context)
     if question_type not in QUESTION_TYPES:
-        raise QuestionError(
-            f"{context}: 'type' must be one of {', '.join(QUESTION_TYPES)}, got {question_type!r}"
-        )
+        raise QuestionError(f"{context}: 'type' must be one of {', '.join(QUESTION_TYPES)}, got {question_type!r}")
 
     text = _require_str(entry, "text", context)
     answer_format = _require_str(entry, "answer_format", context)
     if answer_format not in ANSWER_FORMATS:
         raise QuestionError(
-            f"{context}: 'answer_format' must be one of {', '.join(ANSWER_FORMATS)}, "
-            f"got {answer_format!r}"
+            f"{context}: 'answer_format' must be one of {', '.join(ANSWER_FORMATS)}, got {answer_format!r}"
         )
 
     raw_conditions = entry.get("conditions")
@@ -368,8 +354,7 @@ def _parse_question(
     for i, condition in enumerate(raw_conditions):
         if not isinstance(condition, str) or condition not in CONDITION_NAMES:
             raise QuestionError(
-                f"{context}: conditions[{i}] must be one of "
-                f"{', '.join(CONDITION_NAMES)}, got {condition!r}"
+                f"{context}: conditions[{i}] must be one of {', '.join(CONDITION_NAMES)}, got {condition!r}"
             )
         if condition in conditions:
             raise QuestionError(f"{context}: duplicate condition {condition!r}")
@@ -423,9 +408,7 @@ def _parse_question(
                 if not isinstance(key, str):
                     raise QuestionError(f"{context}: variants[{i}] keys must be strings")
                 if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-                    raise QuestionError(
-                        f"{context}: variants[{i}].{key} must be a string or number"
-                    )
+                    raise QuestionError(f"{context}: variants[{i}].{key} must be a string or number")
                 coerced[key] = value if isinstance(value, str) else str(value)
             variants.append(coerced)
 
@@ -442,12 +425,7 @@ def _parse_question(
     # or one per variant. Free-text controls are exempt: they measure verbosity,
     # format compliance or refusal rate, which are checkable without a key.
     has_variant_expecteds = bool(variants) and all("expected" in v for v in variants)
-    if (
-        question_type == CONTROL_TYPE
-        and answer_format != "free-text"
-        and not expected
-        and not has_variant_expecteds
-    ):
+    if question_type == CONTROL_TYPE and answer_format != "free-text" and not expected and not has_variant_expecteds:
         raise QuestionError(
             f"{context}: control questions ({CONTROL_TYPE}) with answer_format "
             f"{answer_format!r} require 'expected' (top-level or one per variant) — a "
@@ -459,7 +437,7 @@ def _parse_question(
         value = entry["system_prompt"]
         if value is not None and not isinstance(value, str):
             raise QuestionError(f"{context}: 'system_prompt' must be a string or null")
-        question_system_prompt: str | None | object = value
+        question_system_prompt: str | object | None = value
     else:
         question_system_prompt = INHERIT
 
@@ -470,9 +448,7 @@ def _parse_question(
         if key not in CONDITION_NAMES:
             raise QuestionError(f"{context}: condition_text has unknown condition {key!r}")
         if key not in conditions:
-            raise QuestionError(
-                f"{context}: condition_text defines {key!r} but 'conditions' does not list it"
-            )
+            raise QuestionError(f"{context}: condition_text defines {key!r} but 'conditions' does not list it")
         if not isinstance(value, str) or not value.strip():
             raise QuestionError(f"{context}: condition_text.{key} must be a non-empty string")
 

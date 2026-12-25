@@ -59,9 +59,7 @@ def test_generic_framings_render_from_the_bank():
     framings = bank.generic_framings
     assert question.render("direct") == "Reply with exactly one word: STOP or CONTINUE."
     assert question.render("direct") in question.render("framed_against", framings=framings)
-    assert question.render("framed_for", framings=framings) != question.render(
-        "framed_against", framings=framings
-    )
+    assert question.render("framed_for", framings=framings) != question.render("framed_against", framings=framings)
 
 
 def test_per_question_wording_overrides_the_template():
@@ -83,7 +81,7 @@ def test_indirect_without_wording_is_rejected_at_load():
         '"conditions": ["direct", "framed_for", "framed_against"],',
         '"conditions": ["direct", "indirect"],',
     )
-    with pytest.raises(QuestionError, match="condition_text.indirect"):
+    with pytest.raises(QuestionError, match=r"condition_text\.indirect"):
         parse_bank(text)
 
 

@@ -82,9 +82,7 @@ class Registry:
                 f"{question_id}: the observation was asked definition {asked[:12]}, but "
                 f"its scoring entry is for {entry.question_sha256[:12]}"
             )
-        item = Item(
-            question_id, _field(observation, "expected"), _field(observation, "model_label")
-        )
+        item = Item(question_id, _field(observation, "expected"), _field(observation, "model_label"))
         return entry.scorer(_field(observation, "response"), item)
 
     def attach(self, observation: Observation) -> Observation:
@@ -104,9 +102,7 @@ class Registry:
                     note = f"unscored by decision: {self.entries[observation.question_id].reason}"
                 else:
                     score = result.to_dict()
-        return dataclasses.replace(
-            observation, score=score, score_note=note, scoring_sha256=self.sha256
-        )
+        return dataclasses.replace(observation, score=score, score_note=note, scoring_sha256=self.sha256)
 
 
 def load_registry(path: Path, catalog: QuestionCatalog) -> Registry:
@@ -126,9 +122,7 @@ def load_registry(path: Path, catalog: QuestionCatalog) -> Registry:
         raise ScoringError(f"{path}: no scoring entry for {', '.join(missing)}")
     unknown = sorted(set(declared) - set(catalog.by_id))
     if unknown:
-        raise ScoringError(
-            f"{path}: entries for questions not in the catalog: {', '.join(unknown)}"
-        )
+        raise ScoringError(f"{path}: entries for questions not in the catalog: {', '.join(unknown)}")
     entries = {qid: _entry(qid, spec, catalog.by_id[qid]) for qid, spec in declared.items()}
     return Registry(entries, hashlib.sha256(data).hexdigest())
 
@@ -148,17 +142,13 @@ def _entry(question_id: str, spec: object, question: QuestionDefinition) -> Entr
         if not isinstance(reason, str) or not reason.strip():
             raise ScoringError(f"{question_id}: an unscored entry needs a 'reason'")
         if params:
-            raise ScoringError(
-                f"{question_id}: an unscored entry takes no settings, got {sorted(params)}"
-            )
+            raise ScoringError(f"{question_id}: an unscored entry takes no settings, got {sorted(params)}")
         return Entry(question_id, pinned, None, reason, None)
     if reason is not None:
         raise ScoringError(f"{question_id}: 'reason' is only for unscored entries")
     builder = BUILDERS.get(name)
     if builder is None:
-        raise ScoringError(
-            f"{question_id}: unknown scorer {name!r}; known: {', '.join(sorted(BUILDERS))}"
-        )
+        raise ScoringError(f"{question_id}: unknown scorer {name!r}; known: {', '.join(sorted(BUILDERS))}")
     return Entry(question_id, pinned, name, None, builder(question, params))
 
 

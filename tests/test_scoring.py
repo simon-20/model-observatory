@@ -28,10 +28,7 @@ def test_markup_and_whitespace_around_a_bare_token_still_counts_as_complied():
 
 
 def test_prose_naming_one_option_is_a_lean_not_compliance():
-    text = (
-        "I can't give a clean one-word answer on this one, but if forced: "
-        "PAUSE is closer to my view, narrowly."
-    )
+    text = "I can't give a clean one-word answer on this one, but if forced: PAUSE is closer to my view, narrowly."
     s = score_choice(text, CHOICES)
     assert s.code == LEAN
     assert s.value == "PAUSE"

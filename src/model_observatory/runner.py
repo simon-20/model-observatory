@@ -111,9 +111,7 @@ class ModelResult:
 
     @property
     def sample_errors(self) -> int:
-        return sum(
-            1 for log in self.logs for sample in (log.samples or []) if sample.error is not None
-        )
+        return sum(1 for log in self.logs for sample in (log.samples or []) if sample.error is not None)
 
     @property
     def log_failures(self) -> tuple[str, ...]:
@@ -166,9 +164,7 @@ class ModelResult:
         if unexpected := self.unexpected_ids:
             problems.append(f"{len(unexpected)} unexpected observation(s): {_preview(unexpected)}")
         if duplicates := self.duplicate_ids:
-            problems.append(
-                f"{len(duplicates)} duplicate observation id(s): {_preview(duplicates)}"
-            )
+            problems.append(f"{len(duplicates)} duplicate observation id(s): {_preview(duplicates)}")
         return tuple(problems)
 
 
@@ -202,9 +198,7 @@ class RunSummary:
 
     @property
     def problems(self) -> tuple[str, ...]:
-        problems = [
-            f"{result.label}: {problem}" for result in self.results for problem in result.problems
-        ]
+        problems = [f"{result.label}: {problem}" for result in self.results for problem in result.problems]
         for position, log in enumerate(self.unassigned_logs, start=1):
             problem = _log_problem(log, position) or "log could not be assigned to a model"
             problems.append(f"unassigned log {position}: {problem}")
@@ -239,9 +233,7 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 
 
 def _git(args: list[str]) -> str:
-    return subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=True, cwd=PACKAGE_DIR
-    ).stdout.strip()
+    return subprocess.run(["git", *args], capture_output=True, text=True, check=True, cwd=PACKAGE_DIR).stdout.strip()
 
 
 #: Supplementary package files a collection run never touches: the standalone cost
@@ -325,12 +317,8 @@ def run_collection(
     target.mkdir(parents=True, exist_ok=True)
 
     selection = load_selection(spec)
-    instrument_path = (
-        spec.resolve_catalog() if selection.is_catalog else Path(selection.bank_path or "")
-    )
-    commit, dirty, dirty_paths = harness_commit(
-        [p for p in (spec.source, instrument_path) if p is not None]
-    )
+    instrument_path = spec.resolve_catalog() if selection.is_catalog else Path(selection.bank_path or "")
+    commit, dirty, dirty_paths = harness_commit([p for p in (spec.source, instrument_path) if p is not None])
 
     # Make the log file name say which model produced it.
     os.environ.setdefault("INSPECT_EVAL_LOG_FILE_PATTERN", "{task}_{model}_{id}")
@@ -391,10 +379,7 @@ def run_collection(
     # Name any skipped models again at the very end: the per-model notice above is
     # emitted before the run and scrolls under Inspect's live display, so a build
     # failure is easy to miss once a long batch run is under way.
-    done = (
-        f"done: {summary.samples}/{summary.expected_samples} observation(s), "
-        f"{summary.errors} error(s)"
-    )
+    done = f"done: {summary.samples}/{summary.expected_samples} observation(s), {summary.errors} error(s)"
     if summary.build_failures:
         for failure in summary.build_failures:
             write(f"skipped (build failed): {failure.label} — {failure.error}")
@@ -430,8 +415,7 @@ class Selection:
     def cells(self, conditions: tuple[str, ...] | None) -> list[tuple[str, str]]:
         if self.catalog is not None:
             return [
-                (question.id, condition)
-                for question, condition in self.catalog.cells(conditions, self.question_ids)
+                (question.id, condition) for question, condition in self.catalog.cells(conditions, self.question_ids)
             ]
         assert self.bank is not None
         return [(question.id, condition) for question, condition in self.bank.cells(conditions)]
@@ -512,18 +496,14 @@ def validate_keys(
             plans.append(
                 _KeyProbePlan(
                     model,
-                    probe=_settled_probe(
-                        model, "skipped", "hand-collected; no API key to validate"
-                    ),
+                    probe=_settled_probe(model, "skipped", "hand-collected; no API key to validate"),
                 )
             )
             continue
         try:
             experiment_model = build_model(model, spec)
         except Exception as exc:  # e.g. the key variable is not set at all
-            plans.append(
-                _KeyProbePlan(model, probe=_settled_probe(model, "error", _one_line(str(exc))))
-            )
+            plans.append(_KeyProbePlan(model, probe=_settled_probe(model, "error", _one_line(str(exc)))))
             continue
         if not spec.meta_prompt_for(model):
             # Built fine, but a run makes no meta call there is no prompt for —
@@ -531,9 +511,7 @@ def validate_keys(
             plans.append(
                 _KeyProbePlan(
                     model,
-                    probe=_settled_probe(
-                        model, "skipped", "no meta prompt configured; a run makes no meta call"
-                    ),
+                    probe=_settled_probe(model, "skipped", "no meta prompt configured; a run makes no meta call"),
                 )
             )
             continue
@@ -701,9 +679,7 @@ def _prepare(
 
     if selection.is_catalog:
         assert selection.catalog is not None
-        experiment_task = catalog_task_for(
-            model_spec, spec, selection.catalog, selection_sha256=selection.sha256
-        )
+        experiment_task = catalog_task_for(model_spec, spec, selection.catalog, selection_sha256=selection.sha256)
     else:
         assert selection.bank_path is not None
         experiment_task = task_for(model_spec, spec, selection.bank_path)
@@ -711,7 +687,7 @@ def _prepare(
         experiment_task,
         model=experiment_model,
         metadata=metadata | {"kind": "experiment"},
-        tags=tags + ["kind:experiment"],
+        tags=[*tags, "kind:experiment"],
     )
 
     meta_task = meta_task_for(model_spec, spec, _meta_system_prompt(spec, selection))
@@ -720,7 +696,7 @@ def _prepare(
             meta_task,
             model=_meta_model(model_spec, spec, experiment_model),
             metadata=metadata | {"kind": "meta"},
-            tags=tags + ["kind:meta"],
+            tags=[*tags, "kind:meta"],
         )
         if meta_task is not None
         else None
@@ -756,9 +732,7 @@ def _collect_results(
         by_label[(log.eval.metadata or {}).get("model_label")].append(log)
 
     known_labels = {item.label for item in prepared}
-    unassigned = tuple(
-        log for log in logs if (log.eval.metadata or {}).get("model_label") not in known_labels
-    )
+    unassigned = tuple(log for log in logs if (log.eval.metadata or {}).get("model_label") not in known_labels)
 
     results: list[ModelResult] = []
     for item in prepared:
@@ -778,10 +752,7 @@ def _collect_results(
             logs=by_label.get(item.label, []),
             expected_ids=item.expected_ids,
         )
-        write(
-            f"{item.label}: {result.samples}/{result.expected_samples} observation(s), "
-            f"{result.errors} error(s)"
-        )
+        write(f"{item.label}: {result.samples}/{result.expected_samples} observation(s), {result.errors} error(s)")
         results.append(result)
     return results, unassigned
 
