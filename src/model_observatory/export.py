@@ -162,7 +162,7 @@ def _venice_system_prompt_unset(log: EvalLog) -> bool:
     A log that is not Venice at all returns False: the check is about one provider's
     server-side injection, not a general property of requests.
     """
-    base_url = str((log.eval.model_base_url or "")).lower()
+    base_url = str(log.eval.model_base_url or "").lower()
     model = str(log.eval.model or "").lower()
     if "venice" not in base_url and "venice" not in model:
         return False
@@ -187,9 +187,7 @@ def _dataset_sample_ids(log: EvalLog) -> set[str]:
     return {str(sample_id) for sample_id in (dataset.sample_ids or [])}
 
 
-def observations_from_log(
-    log: EvalLog, *, legacy_map: Any = None
-) -> Iterator[Observation]:
+def observations_from_log(log: EvalLog, *, legacy_map: Any = None) -> Iterator[Observation]:
     """Project one Inspect log into observation records.
 
     `legacy_map` is an optional compatibility map; when given, legacy bank rows
@@ -208,8 +206,7 @@ def observations_from_log(
             run_id=spec.run_id,
             eval_id=spec.eval_id,
             run_metadata=run_metadata,
-            harness_commit=run_metadata.get("harness_commit")
-            or (revision.commit if revision else None),
+            harness_commit=run_metadata.get("harness_commit") or (revision.commit if revision else None),
             harness_dirty=revision.dirty if revision else None,
             inspect_version=packages.get("inspect_ai"),
         )
@@ -262,9 +259,7 @@ def _observation(
         run_id=run_id,
         eval_id=eval_id,
         sample_uuid=sample.uuid,
-        model_label=str(
-            meta.get("model_label") or run_metadata.get("model_label") or model_string
-        ),
+        model_label=str(meta.get("model_label") or run_metadata.get("model_label") or model_string),
         model_string=model_string,
         provider_model_version=_provider_model_version(output, call_response),
         provider_route=_str_or_none((call_response or {}).get("provider")),

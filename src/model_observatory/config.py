@@ -319,8 +319,7 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
         for i, condition in enumerate(conditions):
             if not isinstance(condition, str) or condition not in CONDITION_NAMES:
                 raise ConfigError(
-                    f"spec: conditions[{i}] must be one of "
-                    f"{', '.join(CONDITION_NAMES)}, got {condition!r}"
+                    f"spec: conditions[{i}] must be one of {', '.join(CONDITION_NAMES)}, got {condition!r}"
                 )
         conditions = tuple(conditions)
 
@@ -357,9 +356,7 @@ def _parse_models(raw: object) -> tuple[ModelSpec, ...]:
 
 def _parse_model(entry: object, context: str) -> ModelSpec:
     if not isinstance(entry, dict):
-        raise ConfigError(
-            f"{context}: each model must be an object with at least 'label', 'provider' and 'model'"
-        )
+        raise ConfigError(f"{context}: each model must be an object with at least 'label', 'provider' and 'model'")
     _check_keys(entry, _MODEL_KEYS, context)
 
     label = _require_str(entry, "label", context)
@@ -439,9 +436,7 @@ def _parse_params(raw: object, context: str) -> dict[str, Any]:
         if not isinstance(value, expected):
             raise ConfigError(f"{context}: params.{key} has the wrong type")
         if key == "batch" and isinstance(value, int) and not isinstance(value, bool) and value < 1:
-            raise ConfigError(
-                f"{context}: params.batch must be true or a positive integer batch size"
-            )
+            raise ConfigError(f"{context}: params.batch must be true or a positive integer batch size")
         if key == "stop_seqs":
             assert isinstance(value, list)
             for i, item in enumerate(value):

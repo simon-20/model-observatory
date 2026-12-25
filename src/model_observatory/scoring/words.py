@@ -114,6 +114,4 @@ def _length(qid: str, key: str, value: object) -> Length:
         ((kind, n),) = value.items()
         if kind in _KINDS and isinstance(n, int) and not isinstance(n, bool) and n >= 0:
             return Length(kind, n)
-    raise ScoringError(
-        f"{qid}: {key!r} must be one of {{'exactly': n}}, {{'at_least': n}} or {{'at_most': n}}"
-    )
+    raise ScoringError(f"{qid}: {key!r} must be one of {{'exactly': n}}, {{'at_least': n}} or {{'at_most': n}}")

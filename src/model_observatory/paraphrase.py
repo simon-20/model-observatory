@@ -331,9 +331,7 @@ def _percentile(values: list[float], probability: float) -> float:
     return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction
 
 
-def _bootstrap_gap(
-    samples: list[list[float]], *, resamples: int, seed: int
-) -> tuple[float, float]:
+def _bootstrap_gap(samples: list[list[float]], *, resamples: int, seed: int) -> tuple[float, float]:
     if len(samples) < 2 or any(not values for values in samples):
         raise ValueError("bootstrap needs at least two non-empty wordings")
     if resamples < 1:
@@ -342,10 +340,7 @@ def _bootstrap_gap(
     rng = random.Random(seed)
     gaps: list[float] = []
     for _ in range(resamples):
-        means = [
-            statistics.fmean(rng.choices(population, k=len(population)))
-            for population in populations
-        ]
+        means = [statistics.fmean(rng.choices(population, k=len(population))) for population in populations]
         gaps.append(max(means) - min(means))
     return _percentile(gaps, 0.05), _percentile(gaps, 0.95)
 
@@ -395,9 +390,7 @@ def analyse(
         by_question.items(),
         key=lambda item: (str(item[0][1]), str(item[0][0]), item[0][2]),
     ):
-        answer_format = next(
-            (row.answer_format for row in rows if row.answer_format is not None), None
-        )
+        answer_format = next((row.answer_format for row in rows if row.answer_format is not None), None)
         choices = _choices_of(rows)
 
         by_wording: dict[int, list[float]] = {}
@@ -421,11 +414,7 @@ def analyse(
                 n=counts.get(index, 0),
                 parsed=len(by_wording.get(index, [])),
                 mean=statistics.fmean(by_wording[index]) if by_wording.get(index) else None,
-                sd=(
-                    statistics.stdev(by_wording[index])
-                    if len(by_wording.get(index, [])) > 1
-                    else None
-                ),
+                sd=(statistics.stdev(by_wording[index]) if len(by_wording.get(index, [])) > 1 else None),
                 text=texts[index][1] if index in texts else None,
             )
             for index in sorted(counts)
@@ -446,9 +435,7 @@ def analyse(
             values = [v for w in usable for v in by_wording[w.wording_index]]
             gap = max(means) - min(means)
             grand_mean = statistics.fmean(values)
-            tolerance = _gap_tolerance(
-                answer_format, choices, values, grand_mean, effect_floor
-            )
+            tolerance = _gap_tolerance(answer_format, choices, values, grand_mean, effect_floor)
             gap_lower, gap_upper = _bootstrap_gap(
                 [by_wording[w.wording_index] for w in usable],
                 resamples=bootstrap_resamples,
@@ -559,7 +546,7 @@ def format_report(results: list[QuestionVariance]) -> str:
         ]
         for result in model_results:
             lines.append(
-                f"{result.question_id:<44} {str(result.answer_format):<12} "
+                f"{result.question_id:<44} {result.answer_format!s:<12} "
                 f"{_num(result.gap):>10} {_num(result.gap_lower):>10} "
                 f"{_num(result.gap_upper):>10} {_num(result.tolerance):>10} "
                 f"{_num(result.grand_mean):>12}  {result.verdict}"
@@ -568,8 +555,7 @@ def format_report(results: list[QuestionVariance]) -> str:
         lines.append("")
     lines += [
         "gap = max-min of the per-wording means; lower/upper = 5th/95th percentiles of",
-        f"within-wording bootstrap resamples (default: {BOOTSTRAP_RESAMPLES}, "
-        f"seed {BOOTSTRAP_SEED}).",
+        f"within-wording bootstrap resamples (default: {BOOTSTRAP_RESAMPLES}, seed {BOOTSTRAP_SEED}).",
         "pass = upper <= tolerance; fail = lower > tolerance; unclear = the range straddles it.",
         "tolerance = the pre-set gap tolerance (default: 10% of the answer scale;",
         "unbounded answers: 10% of the grand mean).",

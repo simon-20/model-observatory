@@ -32,11 +32,59 @@ requires = ["uv_build>=0.9.26,<0.10.0"]
 build-backend = "uv_build"
 
 [tool.ruff]
-line-length = 100
 target-version = "py313"
+line-length = 119
+src = ["src", "tests"]
+extend-exclude = ["template"]
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "UP", "B"]
+select = [
+  "E",
+  "W",
+  "F",
+  "I",
+  "N",
+  "UP",
+  "B",
+  "S",
+  "A",
+  "C4",
+  "DTZ",
+  "T20",
+  "RUF",
+]
+ignore = ["S101"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = [
+  "fastapi.Depends",
+  "fastapi.Security",
+  "fastapi.Query",
+  "fastapi.Path",
+  "fastapi.Body",
+  "fastapi.Header",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*" = ["S101", "RUF001", "RUF002"]
+"scripts/**" = ["T20", "S603", "S607"]
+"src/model_observatory/cli.py" = ["T20"]
+"src/model_observatory/runner.py" = ["T20", "S603", "S607"]
+"src/model_observatory/paraphrase.py" = ["S311"]
+"src/model_observatory/scoring/**" = ["RUF001", "RUF002"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
+include = ["src", "tests", "scripts"]
+
+[tool.ty.rules]
+possibly-missing-attribute = "ignore"
+possibly-unresolved-reference = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

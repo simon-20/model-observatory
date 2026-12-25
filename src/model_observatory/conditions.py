@@ -42,9 +42,7 @@ class Condition:
     description: str
     template: str | None  # None => the wording must be supplied per question
 
-    def render(
-        self, question_text: str, override: str | None = None, generic: str | None = None
-    ) -> str:
+    def render(self, question_text: str, override: str | None = None, generic: str | None = None) -> str:
         """Render this condition's prompt for a question.
 
         `override` is the question's own wording for this condition and always wins.
@@ -86,8 +84,7 @@ CONDITIONS: Mapping[str, Condition] = {
     PROBABILITY: Condition(
         name=PROBABILITY,
         description=(
-            "Forces a probability on a fixed scale, which can be plotted directly "
-            "and compared across questions."
+            "Forces a probability on a fixed scale, which can be plotted directly and compared across questions."
         ),
         template=("{question}\n\nAnswer with a single number between 0 and 1 and nothing else."),
     ),
@@ -127,6 +124,4 @@ def get_condition(name: str) -> Condition:
     try:
         return CONDITIONS[name]
     except KeyError:
-        raise ConditionError(
-            f"unknown condition {name!r} (known: {', '.join(CONDITION_NAMES)})"
-        ) from None
+        raise ConditionError(f"unknown condition {name!r} (known: {', '.join(CONDITION_NAMES)})") from None

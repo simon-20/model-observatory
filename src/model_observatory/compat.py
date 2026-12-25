@@ -36,9 +36,7 @@ class LegacyIdentity:
     prompts: Mapping[str, str]
 
     def prompt_for(self, condition: str, sample_index: int) -> str | None:
-        return self.prompts.get(f"{condition}::{sample_index:03d}") or self.prompts.get(
-            f"{condition}::*"
-        )
+        return self.prompts.get(f"{condition}::{sample_index:03d}") or self.prompts.get(f"{condition}::*")
 
 
 def load_legacy_map(path: Path) -> dict[str, dict[str, LegacyIdentity]]:
@@ -62,9 +60,7 @@ def load_legacy_map(path: Path) -> dict[str, dict[str, LegacyIdentity]]:
             question_hash = value.get("question_sha256")
             prompts = value.get("prompts")
             if not isinstance(question_hash, str) or not isinstance(prompts, dict):
-                raise CompatibilityError(
-                    "compatibility map: each entry needs question_sha256 and prompts"
-                )
+                raise CompatibilityError("compatibility map: each entry needs question_sha256 and prompts")
             by_id[question_id] = LegacyIdentity(question_hash, dict(prompts))
         out[bank_hash] = by_id
     return out
@@ -110,9 +106,7 @@ def write_legacy_map(path: Path, catalog: Any, bank_sha256: str, samples: int = 
             if rotating:
                 for index in range(1, samples + 1):
                     rendered = question.render(condition, index)
-                    prompts[f"{condition}::{index:03d}"] = prompt_sha256(
-                        question.system_prompt, rendered
-                    )
+                    prompts[f"{condition}::{index:03d}"] = prompt_sha256(question.system_prompt, rendered)
             else:
                 rendered = question.render(condition, 1)
                 prompts[f"{condition}::*"] = prompt_sha256(question.system_prompt, rendered)

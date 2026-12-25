@@ -147,9 +147,7 @@ def test_probe_failures_reads_log_level_errors_and_odd_statuses():
 
 
 def test_probe_failures_collapses_multiline_messages():
-    assert _probe_failures(_log(status="error", error="line one\nline two", samples=[])) == [
-        "line one line two"
-    ]
+    assert _probe_failures(_log(status="error", error="line one\nline two", samples=[])) == ["line one line two"]
 
 
 class _Error:

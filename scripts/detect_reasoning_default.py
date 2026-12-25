@@ -120,9 +120,7 @@ def retry_after_seconds(exc: Exception, default: float) -> float:
                 return float(header)
             except ValueError:
                 pass
-    match = re.search(
-        r"retryDelay[\"']?\s*:\s*[\"']?(\d+(?:\.\d+)?)s", str(getattr(exc, "body", None) or exc)
-    )
+    match = re.search(r"retryDelay[\"']?\s*:\s*[\"']?(\d+(?:\.\d+)?)s", str(getattr(exc, "body", None) or exc))
     return float(match.group(1)) if match else default
 
 
@@ -184,12 +182,8 @@ def nearest(value: float, levels: dict[str, float | None]) -> str | None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    ap.add_argument(
-        "--provider", choices=sorted(PROVIDERS), help="named OpenAI-compatible endpoint"
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--provider", choices=sorted(PROVIDERS), help="named OpenAI-compatible endpoint")
     ap.add_argument("--base-url", help="explicit base URL (overrides --provider)")
     ap.add_argument("--model", required=True, help="model slug as the endpoint names it")
     key = ap.add_mutually_exclusive_group(required=True)
@@ -237,9 +231,7 @@ def main() -> int:
     for name in PROMPTS:
         default_med = grid[(name, None)].median
         level_meds = {lv: grid[(name, lv)].median for lv in levels}
-        row = f"{name:<10}{_fmt(default_med):>9}" + "".join(
-            f"{_fmt(level_meds[lv]):>9}" for lv in levels
-        )
+        row = f"{name:<10}{_fmt(default_med):>9}" + "".join(f"{_fmt(level_meds[lv]):>9}" for lv in levels)
         print(row)
         if default_med is not None:
             best_per_prompt[name] = nearest(default_med, level_meds)
@@ -251,10 +243,7 @@ def main() -> int:
         print("verdict: could not measure the default (no reasoning_tokens returned).")
     elif len(matches) == 1:
         lvl = matches.pop()
-        print(
-            f"verdict: default is ~'{lvl}', consistent across difficulties. "
-            f"Pin reasoning_effort: {lvl}."
-        )
+        print(f"verdict: default is ~'{lvl}', consistent across difficulties. Pin reasoning_effort: {lvl}.")
     else:
         spread = ", ".join(f"{k}->{v}" for k, v in best_per_prompt.items())
         print(f"verdict: default is ADAPTIVE — nearest level varies with difficulty ({spread}).")

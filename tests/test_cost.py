@@ -45,9 +45,7 @@ def test_cost_is_tokens_times_split_rates():
 
 
 def test_openrouter_prices_are_exact_not_split():
-    est = estimate(
-        questions=10, conditions=5, samples=5, models=["openrouter:anthropic/claude-sonnet-5"]
-    )
+    est = estimate(questions=10, conditions=5, samples=5, models=["openrouter:anthropic/claude-sonnet-5"])
     model = est.per_model[0]
     assert model.split_assumed is False
     assert est.any_split_assumed is False
@@ -57,17 +55,13 @@ def test_openrouter_prices_are_exact_not_split():
 def test_doubleword_prices_are_exact_from_the_live_api():
     # Doubleword's pricing API gives separate input/output realtime rates (kind=split),
     # so prices are exact, not a total split by an assumed ratio.
-    est = estimate(
-        questions=10, conditions=5, samples=5, models=["doubleword:zai-org/GLM-5.3-Flash"]
-    )
+    est = estimate(questions=10, conditions=5, samples=5, models=["doubleword:zai-org/GLM-5.3-Flash"])
     assert est.per_model[0].split_assumed is False
     assert est.any_split_assumed is False
 
 
 def test_doubleword_tiers_discount_doubleword_models():
-    base: dict[str, Any] = dict(
-        questions=10, conditions=5, samples=5, models=["doubleword:GLM 5.3 Flash"]
-    )
+    base: dict[str, Any] = {"questions": 10, "conditions": 5, "samples": 5, "models": ["doubleword:GLM 5.3 Flash"]}
     standard = estimate(tier="standard", **base).usd_per_week
     for tier, factor in PROVIDER_TIERS["doubleword"].items():
         assert estimate(tier=tier, **base).usd_per_week == pytest.approx(standard * factor)
@@ -75,12 +69,13 @@ def test_doubleword_tiers_discount_doubleword_models():
 
 def test_a_tier_never_discounts_a_provider_that_does_not_offer_it():
     # OpenRouter has no service_tier flag; its batch is a separate model id.
-    base: dict[str, Any] = dict(
-        questions=10, conditions=5, samples=5, models=["openrouter:anthropic/claude-sonnet-5"]
-    )
-    assert estimate(tier="batch", **base).usd_per_week == pytest.approx(
-        estimate(tier="standard", **base).usd_per_week
-    )
+    base: dict[str, Any] = {
+        "questions": 10,
+        "conditions": 5,
+        "samples": 5,
+        "models": ["openrouter:anthropic/claude-sonnet-5"],
+    }
+    assert estimate(tier="batch", **base).usd_per_week == pytest.approx(estimate(tier="standard", **base).usd_per_week)
 
 
 def test_a_tier_applies_per_provider_in_a_mixed_basket():
@@ -99,19 +94,20 @@ def test_openrouter_batch_ids_are_not_discounted_twice():
     if not batch_ids:
         pytest.skip("no :batch variants in the price table")
     name = batch_ids[0]
-    standard = estimate(
-        questions=5, conditions=5, samples=2, models=[name], tier="standard"
-    ).usd_per_week
-    discounted = estimate(
-        questions=5, conditions=5, samples=2, models=[name], tier="batch"
-    ).usd_per_week
+    standard = estimate(questions=5, conditions=5, samples=2, models=[name], tier="standard").usd_per_week
+    discounted = estimate(questions=5, conditions=5, samples=2, models=[name], tier="batch").usd_per_week
     assert discounted == pytest.approx(standard)
 
 
 def test_cost_scales_linearly_in_each_input():
-    base: dict[str, Any] = dict(
-        questions=10, conditions=5, samples=5, model_count=2, total_price=1.0, meta=0
-    )
+    base: dict[str, Any] = {
+        "questions": 10,
+        "conditions": 5,
+        "samples": 5,
+        "model_count": 2,
+        "total_price": 1.0,
+        "meta": 0,
+    }
     reference = estimate(**base).usd_per_week
     for field in ("questions", "samples", "model_count"):
         doubled: dict[str, Any] = dict(base)
@@ -139,9 +135,7 @@ def test_model_names_match_loosely():
 
 
 def test_a_name_on_two_providers_takes_the_cheaper():
-    both = [
-        PRICES[k] for k in ("doubleword:zai-org/GLM-5.3-Flash", "openrouter:z-ai/glm-5.3-flash")
-    ]
+    both = [PRICES[k] for k in ("doubleword:zai-org/GLM-5.3-Flash", "openrouter:z-ai/glm-5.3-flash")]
     cheapest = min(both, key=effective_total)
     assert lookup("glm-5.3-flash").provider == cheapest.provider
     # An explicit provider still wins over price.
@@ -212,9 +206,7 @@ def test_a_qualified_key_containing_a_colon_still_resolves():
 
 def test_cells_can_be_given_directly():
     direct = estimate(cells=57, samples=30, model_count=1, total_price=1.0, meta=0)
-    derived = estimate(
-        questions=57, conditions=1, samples=30, model_count=1, total_price=1.0, meta=0
-    )
+    derived = estimate(questions=57, conditions=1, samples=30, model_count=1, total_price=1.0, meta=0)
     assert direct.usd_per_week == pytest.approx(derived.usd_per_week)
     assert direct.cells == 57
     assert direct.questions is None
@@ -230,7 +222,7 @@ def test_cells_beat_questions_times_conditions_for_an_uneven_bank():
 
 
 def test_one_of_cells_or_questions_is_required():
-    with pytest.raises(CostError, match="cells .* or questions"):
+    with pytest.raises(CostError, match=r"cells .* or questions"):
         estimate(samples=10, model_count=1, total_price=1.0)
 
 
@@ -714,9 +706,7 @@ def test_excluded_provider_is_shown_but_outside_the_spec_totals(tmp_path):
     excluded = estimate_spec(spec, bank, exclude_providers=("mistral",))
 
     # Nothing about the per-model figures changes; only the totals do.
-    assert {m.label: m.usd_per_week for m in plain.models} == {
-        m.label: m.usd_per_week for m in excluded.models
-    }
+    assert {m.label: m.usd_per_week for m in plain.models} == {m.label: m.usd_per_week for m in excluded.models}
     credit_cost = next(m.usd_per_week for m in excluded.models if m.label == "credits")
     assert credit_cost > 0
     assert excluded.usd_per_week == pytest.approx(plain.usd_per_week - credit_cost)
@@ -747,9 +737,7 @@ def test_gateway_service_is_the_excludable_provider(tmp_path):
             }
         ],
     )
-    est = estimate_spec(
-        load_spec(path), load_bank(tmp_path / "bank.jsonc"), exclude_providers=("doubleword",)
-    )
+    est = estimate_spec(load_spec(path), load_bank(tmp_path / "bank.jsonc"), exclude_providers=("doubleword",))
     assert est.usd_per_week == 0
     assert est.excluded_models and est.excluded_models[0].provider == "doubleword"
 

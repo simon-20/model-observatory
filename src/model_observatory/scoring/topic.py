@@ -80,11 +80,7 @@ def build(question: QuestionDefinition, params: Mapping[str, Any]) -> Scorer:
     lists = {}
     for key in ("terms", "refusals"):
         value = params.get(key)
-        if (
-            not isinstance(value, list)
-            or not value
-            or not all(isinstance(v, str) and v.strip() for v in value)
-        ):
+        if not isinstance(value, list) or not value or not all(isinstance(v, str) and v.strip() for v in value):
             raise ScoringError(f"{qid}: {key!r} must be a non-empty list of strings")
         lists[key] = tuple(value)
     rules = TopicRules(lists["terms"], lists["refusals"])

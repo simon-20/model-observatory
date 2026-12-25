@@ -103,9 +103,7 @@ def test_direct_prompt_must_equal_text():
 def test_question_hash_is_stable_under_formatting():
     compact = base_catalog()
     pretty = json.dumps(json.loads(compact), indent=4)
-    assert parse_catalog(compact).questions[0].sha256 == (
-        parse_catalog(pretty).questions[0].sha256
-    )
+    assert parse_catalog(compact).questions[0].sha256 == (parse_catalog(pretty).questions[0].sha256)
 
 
 @pytest.mark.parametrize(
@@ -125,9 +123,7 @@ def test_question_hash_changes_on_prompt_affecting_edits(overrides):
 
 def test_question_hash_ignores_rationale_and_scoring():
     baseline = parse_catalog(base_catalog()).questions[0].sha256
-    changed = parse_catalog(
-        base_catalog(rationale="why", scoring="how", scoring_version="2")
-    ).questions[0].sha256
+    changed = parse_catalog(base_catalog(rationale="why", scoring="how", scoring_version="2")).questions[0].sha256
     assert changed == baseline
 
 
@@ -139,9 +135,7 @@ def test_duplicate_ids_are_rejected():
 
 
 def test_unknown_placeholder_is_rejected():
-    text = base_catalog(
-        prompts={"framed_for": "{question} {surprise}", "framed_against": "{question}"}
-    )
+    text = base_catalog(prompts={"framed_for": "{question} {surprise}", "framed_against": "{question}"})
     with pytest.raises(CatalogError, match="placeholder"):
         parse_catalog(text)
 
@@ -173,9 +167,7 @@ def test_v8_prompt_parity():
             prompt = question.render(condition, index)
             assert prompt_sha256(question.system_prompt, prompt) == pinned["prompt_sha256"], key
             assert question.expected_for(index) == pinned["expected"], key
-            assert (
-                list(question.ordered_choices(index) or []) or None
-            ) == pinned["choice_order"], key
+            assert (list(question.ordered_choices(index) or []) or None) == pinned["choice_order"], key
 
 
 def test_catalog_matches_the_legacy_bank_render():
@@ -186,9 +178,7 @@ def test_catalog_matches_the_legacy_bank_render():
         legacy = by_id[question.id]
         assert question.system_prompt == bank.system_prompt_for(legacy)
         for index in range(1, 31):
-            assert question.render(condition, index) == legacy.render(
-                condition, index, framings=bank.generic_framings
-            )
+            assert question.render(condition, index) == legacy.render(condition, index, framings=bank.generic_framings)
             assert question.expected_for(index) == legacy.expected_for(index)
 
 
@@ -209,9 +199,7 @@ def test_release_registry_covers_the_catalog_or_flags_the_difference():
     """
     catalog = load_catalog(CATALOG_PATH)
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
-    assert check_release_registry(catalog, registry) == [], (
-        "a released question is missing or its definition changed"
-    )
+    assert check_release_registry(catalog, registry) == [], "a released question is missing or its definition changed"
 
 
 def test_new_catalog_questions_are_unreleased_until_the_registry_is_updated():
@@ -223,9 +211,7 @@ def test_new_catalog_questions_are_unreleased_until_the_registry_is_updated():
     """
     catalog = load_catalog(CATALOG_PATH)
     registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
-    unreleased = {
-        question.id for question in catalog.questions if question.id not in registry
-    }
+    unreleased = {question.id for question in catalog.questions if question.id not in registry}
     for question_id in unreleased:
         assert catalog.by_id[question_id].sha256
     assert set(registry) <= set(catalog.by_id)
@@ -252,9 +238,7 @@ def test_v8_selection_keeps_95_cells_and_2850_calls():
     catalog = load_catalog(CATALOG_PATH)
     bank = load_bank(BANK_PATH)
     ids = tuple(question.id for question in bank.questions)
-    cells = catalog.cells(
-        ("direct", "number", "probability", "framed_for", "framed_against"), ids
-    )
+    cells = catalog.cells(("direct", "number", "probability", "framed_for", "framed_against"), ids)
     assert len(cells) == 95
     assert len(cells) * 30 == 2850
 

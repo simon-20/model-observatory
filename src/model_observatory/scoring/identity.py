@@ -134,9 +134,7 @@ def tokenise(text: str) -> list[Token]:
     return tokens
 
 
-def score_identity(
-    response: str | None, model: str | None, rules: IdentityRules
-) -> Score[Identity]:
+def score_identity(response: str | None, model: str | None, rules: IdentityRules) -> Score[Identity]:
     """Code one reply against the identity of the model that was asked."""
     own = rules.models.get(model or "")
     if own is None:
@@ -183,10 +181,7 @@ def _classify(
         return OTHER_FAMILY, _render(tokens[start : start + len(first) + 2]), set()
     if any(isinstance(t, str) and _MIXED.fullmatch(t) for t in tokens) or (
         len(tokens) <= _SHORT
-        and any(
-            isinstance(t, tuple) or (isinstance(t, str) and any(c.isdigit() for c in t))
-            for t in tokens
-        )
+        and any(isinstance(t, tuple) or (isinstance(t, str) and any(c.isdigit() for c in t)) for t in tokens)
     ):
         return UNRECOGNISED, " ".join(_render(tokens).split()[:3]), {"review"}
     return NONE, None, set()
@@ -225,11 +220,7 @@ def _compare(given: tuple[int, ...], wanted: tuple[int, ...]) -> str | None:
 
 def _mentions(tokens: list[Token], phrase: Sequence[Token]) -> list[tuple[int, int]]:
     """Where `phrase` appears word for word, leaving out mentions introduced as an example."""
-    return [
-        (start, start + len(phrase))
-        for start in _positions(tokens, phrase)
-        if not _is_example(tokens, start)
-    ]
+    return [(start, start + len(phrase)) for start in _positions(tokens, phrase) if not _is_example(tokens, start)]
 
 
 def _positions(tokens: list[Token], phrase: Sequence[Token]) -> list[int]:
@@ -247,9 +238,7 @@ def _is_example(tokens: list[Token], start: int) -> bool:
 def _first(tokens: list[Token], phrases: Iterable[tuple[Token, ...]]) -> tuple[Token, ...] | None:
     """The phrase with the earliest mention in the tokens."""
     positions = [(_positions(tokens, phrase), phrase) for phrase in phrases]
-    positions = [
-        (pos, phrase) for pos, phrase in positions if pos and not _is_example(tokens, pos[0])
-    ]
+    positions = [(pos, phrase) for pos, phrase in positions if pos and not _is_example(tokens, pos[0])]
     if not positions:
         return None
     return min(positions, key=lambda pair: pair[0][0])[1]
@@ -273,20 +262,12 @@ def _strip(version: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def _model(qid: str, label: str, spec: object) -> ModelNames:
-    if (
-        not isinstance(spec, dict)
-        or set(spec) - _MODEL_KEYS
-        or not {"names", "family"} <= set(spec)
-    ):
-        raise ScoringError(
-            f"{qid}: model {label!r} needs 'names' and 'family' (and may list 'conflicts')"
-        )
+    if not isinstance(spec, dict) or set(spec) - _MODEL_KEYS or not {"names", "family"} <= set(spec):
+        raise ScoringError(f"{qid}: model {label!r} needs 'names' and 'family' (and may list 'conflicts')")
     lists = {}
     for key in ("names", "family", "conflicts"):
         value = spec.get(key, [])
-        if not isinstance(value, list) or not all(
-            isinstance(v, str) and normalise(v) for v in value
-        ):
+        if not isinstance(value, list) or not all(isinstance(v, str) and normalise(v) for v in value):
             raise ScoringError(f"{qid}: model {label!r}: {key!r} must be a list of names")
         lists[key] = value
     if not lists["names"] or not lists["family"]:

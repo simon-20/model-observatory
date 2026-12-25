@@ -150,9 +150,7 @@ def _catalog_sample_metadata(
         "choices": list(question.choices) if question.choices else None,
         "choice_order": list(question.ordered_choices(sample_index) or []) or None,
         "expected": question.expected_for(sample_index),
-        "variant_index": (
-            (sample_index - 1) % len(question.variants) if question.variants else None
-        ),
+        "variant_index": ((sample_index - 1) % len(question.variants) if question.variants else None),
         "generic_framing": False,
         "catalog_version": catalog.version,
         "catalog_sha256": catalog.sha256,
@@ -192,9 +190,7 @@ def _sample_metadata(
         "choice_order": list(question.ordered_choices(sample_index) or []) or None,
         "expected": question.expected_for(sample_index),
         # Which per-sample variant was asked, when the question has any.
-        "variant_index": (
-            (sample_index - 1) % len(question.variants) if question.variants else None
-        ),
+        "variant_index": ((sample_index - 1) % len(question.variants) if question.variants else None),
         # True when this condition fell back to the generic template rather than a
         # wording written for this question. Recorded because a weak framing is a
         # plausible explanation for a null result and should not have to be

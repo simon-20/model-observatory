@@ -80,11 +80,7 @@ def _present(value: object) -> bool:
 def _run(model_name: str, api_key: str, base_url: str | None, batch: bool, max_tokens: int):
     """Run the eval one way and return its exported observations."""
     log_dir = Path(tempfile.mkdtemp(prefix=f"batchprobe-{'batch' if batch else 'std'}-"))
-    config = (
-        GenerateConfig(max_tokens=max_tokens, batch=True)
-        if batch
-        else GenerateConfig(max_tokens=max_tokens)
-    )
+    config = GenerateConfig(max_tokens=max_tokens, batch=True) if batch else GenerateConfig(max_tokens=max_tokens)
     model = get_model(f"openai/{model_name}", api_key=api_key, base_url=base_url, config=config)
     task = Task(dataset=MemoryDataset([Sample(input=p) for p in PROMPTS]), solver=generate())
     inspect_eval(
@@ -99,17 +95,13 @@ def _run(model_name: str, api_key: str, base_url: str | None, batch: bool, max_t
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
         "--api-key-env",
         required=True,
         help="NAME of the env var holding your OpenAI API key (the script reads it)",
     )
-    ap.add_argument(
-        "--model", default="gpt-6-luna", help="native OpenAI model (default gpt-6-luna)"
-    )
+    ap.add_argument("--model", default="gpt-6-luna", help="native OpenAI model (default gpt-6-luna)")
     ap.add_argument("--base-url", default=None, help="override the OpenAI base URL (optional)")
     ap.add_argument("--max-tokens", type=int, default=256)
     args = ap.parse_args()
@@ -120,13 +112,9 @@ def main() -> int:
 
     print(f"model: {args.model}   samples: {len(PROMPTS)}   via: native openai", file=sys.stderr)
     print("running STANDARD (non-batch)...", file=sys.stderr)
-    std_obs, std_sum = _run(
-        args.model, api_key, args.base_url, batch=False, max_tokens=args.max_tokens
-    )
+    std_obs, std_sum = _run(args.model, api_key, args.base_url, batch=False, max_tokens=args.max_tokens)
     print("running BATCH (OpenAI Batch API — may take minutes)...", file=sys.stderr)
-    batch_obs, batch_sum = _run(
-        args.model, api_key, args.base_url, batch=True, max_tokens=args.max_tokens
-    )
+    batch_obs, batch_sum = _run(args.model, api_key, args.base_url, batch=True, max_tokens=args.max_tokens)
 
     if std_sum.errors or not std_obs:
         print(f"\nstandard run failed ({std_sum.errors} error(s)); cannot compare.")
@@ -150,10 +138,7 @@ def main() -> int:
             verdict = "(absent in both — e.g. null fingerprint)"
         else:
             verdict = "ok"
-        print(
-            f"{field:<24}{('present' if s_present else '-'):>12}"
-            f"{('present' if b_present else '-'):>10}   {verdict}"
-        )
+        print(f"{field:<24}{('present' if s_present else '-'):>12}{('present' if b_present else '-'):>10}   {verdict}")
 
     print(
         f"\nexport missing_raw: standard {std_sum.missing_raw_payloads}/{std_sum.observations}"

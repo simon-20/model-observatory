@@ -71,7 +71,9 @@ def test_openai_api_requires_a_service_segment():
 def test_duplicate_labels_are_rejected():
     text = VALID.replace(
         '"api_key_env": "DOUBLEWORD_API_KEY"',
-        '"api_key_env": "DOUBLEWORD_API_KEY"\n    },\n    {\n      "label": "glm",\n      "provider": "openai-api",\n      "service": "doubleword",\n      "model": "other"',
+        '"api_key_env": "DOUBLEWORD_API_KEY"\n    },\n    {\n'
+        '      "label": "glm",\n      "provider": "openai-api",\n'
+        '      "service": "doubleword",\n      "model": "other"',
     )
     with pytest.raises(ConfigError, match="duplicate model label"):
         parse_spec(text)
