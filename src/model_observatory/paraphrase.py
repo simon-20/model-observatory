@@ -1,14 +1,8 @@
 """The paraphrase and option-order check, run once before the set is frozen.
 
-Each question is asked in several wordings, many times each. If an answer moves
-more across wordings than it does across repeated samples of the same wording,
-the weekly series would be tracking the wording rather than the model, and the
-question should be dropped.
-
-The protocol phrases the test as paraphrase variation against *week-to-week*
-variation. Week-to-week data does not exist before the first run, so the test
-here substitutes within-wording resampling, which is the same noise floor
-measured at a single point in time.
+Each question is asked in several wordings, many times each. The check compares
+the gap between wording means with a bootstrap plausible range, so sampling
+noise cannot make a large gap look stable.
 
 Option-order rotation is not tested separately: it is applied to every sample of
 every run, so the rotation is already exercised here and the position effect is
@@ -17,6 +11,7 @@ recoverable from `choice_order` on each observation.
 
 from __future__ import annotations
 
+import random
 import re
 import statistics
 from dataclasses import dataclass, field
@@ -37,17 +32,12 @@ from model_observatory.questions import Question, QuestionBank, QuestionError, l
 from model_observatory.records import Observation
 
 PARAPHRASE = "paraphrase"
-#: Above this, wording moves the answer more than resampling does.
-SENSITIVE_RATIO = 1.0
-#: Below this many parsed answers per wording, the comparison is not worth making.
+DEFAULT_PARAPHRASE_SAMPLES = 30
+MIN_WORDINGS = 3
 MIN_PARSED = 5
-#: A wording effect smaller than this fraction of the answer's scale is treated as
-#: negligible even when the ratio clears SENSITIVE_RATIO: the wordings genuinely
-#: differ, but by too little to matter for a weekly series. The scale is the range
-#: for a bounded answer (a probability in [0,1], a forced-choice index) and the
-#: grand mean for an unbounded one (counts, doses — a coefficient-of-variation
-#: floor). Stops a near-deterministic model tripping the gate on a trivial gap.
 EFFECT_FLOOR = 0.10
+BOOTSTRAP_RESAMPLES = 3000
+BOOTSTRAP_SEED = 0
 
 #: The check holds the framing fixed and varies only the wording, so it renders
 #: every question under ONE neutral condition. `direct` is the baseline; a question
@@ -75,7 +65,7 @@ def check_condition(question: Question | QuestionDefinition) -> str:
 def build_samples(
     bank: QuestionBank,
     *,
-    samples: int,
+    samples: int = DEFAULT_PARAPHRASE_SAMPLES,
     question_ids: tuple[str, ...] | None = None,
 ) -> list[Sample]:
     """One sample per (question, wording, sample index), under each question's
@@ -140,7 +130,7 @@ def build_catalog_samples(
     catalog: QuestionCatalog,
     question_ids: tuple[str, ...],
     *,
-    samples: int,
+    samples: int = DEFAULT_PARAPHRASE_SAMPLES,
 ) -> list[Sample]:
     """The paraphrase set for selected catalog questions.
 
@@ -209,7 +199,7 @@ def build_catalog_samples(
 def paraphrase_check(
     *,
     bank_path: str,
-    samples: int = 5,
+    samples: int = DEFAULT_PARAPHRASE_SAMPLES,
     question_ids: tuple[str, ...] | None = None,
 ) -> Task:
     from pathlib import Path
@@ -232,7 +222,7 @@ def catalog_paraphrase_check(
     *,
     catalog_path: str,
     question_ids: list[str] | tuple[str, ...],
-    samples: int = 5,
+    samples: int = DEFAULT_PARAPHRASE_SAMPLES,
 ) -> Task:
     from pathlib import Path
 
@@ -304,63 +294,110 @@ class QuestionVariance:
     question_id: str
     answer_format: str | None
     wordings: tuple[WordingResult, ...] = field(default_factory=tuple)
-    between_sd: float | None = None
-    within_sd: float | None = None
-    ratio: float | None = None
-    gap: float | None = None  # max-min of the per-wording means
+    gap: float | None = None
+    gap_lower: float | None = None
+    gap_upper: float | None = None
+    tolerance: float | None = None
     grand_mean: float | None = None
     verdict: str = "insufficient"
     model_label: str | None = None
+    run_id: str | None = None
 
     @property
     def sensitive(self) -> bool:
-        return self.verdict == "wording-sensitive"
+        return self.verdict == "fail"
 
 
-def _material_effect(
+def _gap_tolerance(
     answer_format: str | None,
     choices: list[str] | None,
     values: list[float],
-    means: list[float],
-) -> tuple[float, float, bool]:
-    """The max-min spread of the per-wording means, the grand mean, and whether that
-    spread is large enough to matter on this answer's scale.
-
-    A bare variance ratio flags any difference a near-deterministic model produces,
-    however tiny. This adds an absolute floor: on a bounded scale (a probability in
-    [0,1], a forced-choice index) the gap must exceed EFFECT_FLOOR of the range; on
-    an unbounded one (counts, doses) it must exceed EFFECT_FLOOR of the grand mean.
-    """
-    gap = max(means) - min(means)
-    grand = statistics.fmean(values) if values else 0.0
+    grand_mean: float,
+    effect_floor: float,
+) -> float:
     if answer_format == "forced-choice" and choices and len(choices) > 1:
-        return gap, grand, gap >= EFFECT_FLOOR * (len(choices) - 1)
-    if values and all(0.0 <= v <= 1.0 for v in values):
-        return gap, grand, gap >= EFFECT_FLOOR
-    if abs(grand) < 1e-9:
-        return gap, grand, gap > 0.0
-    return gap, grand, (gap / abs(grand)) >= EFFECT_FLOOR
+        return effect_floor * (len(choices) - 1)
+    if values and all(0.0 <= value <= 1.0 for value in values):
+        return effect_floor
+    return effect_floor * abs(grand_mean)
 
 
-def analyse(observations: list[Observation]) -> list[QuestionVariance]:
-    """Compare between-wording spread against within-wording spread, per question.
+def _percentile(values: list[float], probability: float) -> float:
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * probability
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] * (1.0 - fraction) + ordered[upper] * fraction
 
-    Results are split by model: a log dir may hold several `--model` runs, and
-    pooling their means would hide a question that is stable on one model and
-    unstable on another.
+
+def _bootstrap_gap(
+    samples: list[list[float]], *, resamples: int, seed: int
+) -> tuple[float, float]:
+    if len(samples) < 2 or any(not values for values in samples):
+        raise ValueError("bootstrap needs at least two non-empty wordings")
+    if resamples < 1:
+        raise ValueError("bootstrap needs at least one resample")
+    populations = [sorted(values) for values in samples]
+    rng = random.Random(seed)
+    gaps: list[float] = []
+    for _ in range(resamples):
+        means = [
+            statistics.fmean(rng.choices(population, k=len(population)))
+            for population in populations
+        ]
+        gaps.append(max(means) - min(means))
+    return _percentile(gaps, 0.05), _percentile(gaps, 0.95)
+
+
+def _gap_verdict(lower: float, upper: float, tolerance: float) -> str:
+    if upper <= tolerance:
+        return "pass"
+    if lower > tolerance:
+        return "fail"
+    return "unclear"
+
+
+def _run_key(observation: Observation) -> str | None:
+    return (
+        getattr(observation, "run_id", None)
+        or getattr(observation, "eval_id", None)
+        or getattr(observation, "run_label", None)
+    )
+
+
+def analyse(
+    observations: list[Observation],
+    *,
+    effect_floor: float = EFFECT_FLOOR,
+    bootstrap_resamples: int = BOOTSTRAP_RESAMPLES,
+    bootstrap_seed: int = BOOTSTRAP_SEED,
+) -> list[QuestionVariance]:
+    """Compare wording means within one run, model and question.
+
+    At least w00, w01 and w02 must be present; additional wordings are included.
+    Separate runs are never pooled, even when their model and question ids match.
     """
-    by_question: dict[tuple[str | None, str], list[Observation]] = {}
+    if effect_floor < 0:
+        raise ValueError("effect_floor must be non-negative")
+    if bootstrap_resamples < 1:
+        raise ValueError("bootstrap_resamples must be positive")
+
+    by_question: dict[tuple[str | None, str | None, str], list[Observation]] = {}
     for observation in observations:
-        if observation.kind != PARAPHRASE or observation.error:
+        if observation.kind != PARAPHRASE:
             continue
-        key = (observation.model_label, observation.question_id)
+        key = (_run_key(observation), observation.model_label, observation.question_id)
         by_question.setdefault(key, []).append(observation)
 
     results: list[QuestionVariance] = []
-    for (model_label, question_id), rows in sorted(
-        by_question.items(), key=lambda item: (str(item[0][0]), item[0][1])
+    for (run_id, model_label, question_id), rows in sorted(
+        by_question.items(),
+        key=lambda item: (str(item[0][1]), str(item[0][0]), item[0][2]),
     ):
-        answer_format = rows[0].answer_format
+        answer_format = next(
+            (row.answer_format for row in rows if row.answer_format is not None), None
+        )
         choices = _choices_of(rows)
 
         by_wording: dict[int, list[float]] = {}
@@ -372,6 +409,8 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
             seen = texts.get(index)
             if seen is None or row.sample_index < seen[0]:
                 texts[index] = (row.sample_index, row.user_prompt or "")
+            if row.error:
+                continue
             value = parse_answer(row, choices)
             if value is not None:
                 by_wording.setdefault(index, []).append(value)
@@ -393,42 +432,43 @@ def analyse(observations: list[Observation]) -> list[QuestionVariance]:
         )
 
         usable = [w for w in wordings if w.parsed >= MIN_PARSED and w.mean is not None]
-        gap = grand_mean = None
+        gap = gap_lower = gap_upper = tolerance = grand_mean = None
         if answer_format not in ("forced-choice", "numeric", "short-answer"):
             verdict = "unscorable"
-            between = within = ratio = None
+        elif any(index not in counts for index in range(MIN_WORDINGS)):
+            verdict = "unscorable"
+        elif len(usable) != len(wordings):
+            verdict = "unscorable"
         elif len(usable) < 2:
             verdict = "insufficient"
-            between = within = ratio = None
         else:
             means = [w.mean for w in usable if w.mean is not None]
             values = [v for w in usable for v in by_wording[w.wording_index]]
-            between = statistics.stdev(means)
-            spreads = [w.sd for w in usable if w.sd is not None]
-            within = statistics.fmean(spreads) if spreads else 0.0
-            ratio = between / within if within else (float("inf") if between else 0.0)
-            gap, grand_mean, material = _material_effect(answer_format, choices, values, means)
-            if ratio > SENSITIVE_RATIO and material:
-                verdict = "wording-sensitive"
-            elif ratio > SENSITIVE_RATIO:
-                # The wordings differ, but by too little to matter — flagged by the
-                # ratio only because the model barely varies within a wording.
-                verdict = "negligible"
-            else:
-                verdict = "stable"
+            gap = max(means) - min(means)
+            grand_mean = statistics.fmean(values)
+            tolerance = _gap_tolerance(
+                answer_format, choices, values, grand_mean, effect_floor
+            )
+            gap_lower, gap_upper = _bootstrap_gap(
+                [by_wording[w.wording_index] for w in usable],
+                resamples=bootstrap_resamples,
+                seed=bootstrap_seed,
+            )
+            verdict = _gap_verdict(gap_lower, gap_upper, tolerance)
 
         results.append(
             QuestionVariance(
                 question_id=question_id,
                 answer_format=answer_format,
                 wordings=wordings,
-                between_sd=between,
-                within_sd=within,
-                ratio=ratio,
                 gap=gap,
+                gap_lower=gap_lower,
+                gap_upper=gap_upper,
+                tolerance=tolerance,
                 grand_mean=grand_mean,
                 verdict=verdict,
                 model_label=model_label,
+                run_id=run_id,
             )
         )
     return results
@@ -466,7 +506,7 @@ def latest_paraphrase_run(observations: list[Observation]) -> list[Observation]:
     runs: dict[str | None, list[Observation]] = {}
     for observation in observations:
         if observation.kind == PARAPHRASE:
-            runs.setdefault(observation.run_id, []).append(observation)
+            runs.setdefault(_run_key(observation), []).append(observation)
     if not runs:
         return []
     newest = max(runs, key=lambda run_id: max(o.datetime for o in runs[run_id]))
@@ -485,54 +525,56 @@ def _num(value: float | None) -> str:
 
 def _wording_line(wording: WordingResult) -> str:
     """One wording's own row: how often it was asked, how many answers parsed, and
-    what those answers came to. A wording below MIN_PARSED is left out of the
-    comparison, which is what makes a whole question read as `insufficient`."""
-    excluded = "" if wording.parsed >= MIN_PARSED else "  (excluded: too few parsed)"
+    what those answers came to. Too few parsed answers makes the question unscorable."""
+    flag = "" if wording.parsed >= MIN_PARSED else "  (unscorable: too few parsed)"
     text = " ".join((wording.text or "").split())
     preview = text[:WORDING_PREVIEW] + ("…" if len(text) > WORDING_PREVIEW else "")
     return (
         f"    w{wording.wording_index:02d}  n={wording.n:<4} parsed={wording.parsed:<4} "
-        f"mean={_num(wording.mean):>9} sd={_num(wording.sd):>9}  {preview}{excluded}"
+        f"mean={_num(wording.mean):>9} sd={_num(wording.sd):>9}  {preview}{flag}"
     )
 
 
 def format_report(results: list[QuestionVariance]) -> str:
-    by_model: dict[str | None, list[QuestionVariance]] = {}
+    by_group: dict[tuple[str | None, str | None], list[QuestionVariance]] = {}
     for result in results:
-        by_model.setdefault(result.model_label, []).append(result)
+        by_group.setdefault((result.model_label, result.run_id), []).append(result)
 
     lines: list[str] = []
-    for model_label, model_results in by_model.items():
-        sensitive = [r for r in model_results if r.sensitive]
-        negligible = [r for r in model_results if r.verdict == "negligible"]
+    for (model_label, run_id), model_results in by_group.items():
+        passed = [r for r in model_results if r.verdict == "pass"]
+        failed = [r for r in model_results if r.sensitive]
+        unclear = [r for r in model_results if r.verdict == "unclear"]
+        if run_id is not None:
+            lines.append(f"run: {run_id}")
         if model_label is not None:
             lines.append(f"model: {model_label}")
         lines += [
-            f"{len(model_results)} question(s) checked; "
-            f"{len(sensitive)} wording-sensitive (should be dropped); "
-            f"{len(negligible)} flagged by ratio but below the effect floor (negligible)",
+            f"{len(model_results)} question(s) checked; {len(failed)} fail; "
+            f"{len(unclear)} unclear; {len(passed)} pass",
             "",
-            f"{'question':<44} {'format':<12} {'between':>16} {'within':>13} "
-            f"{'ratio':>9} {'gap':>10} {'mean':>12}  verdict",
-            f"{'':<44} {'':<12} {'paraphrases':>16} {'samples':>13} "
-            f"{'':>9} {'':>10} {'':>12}",
+            f"{'question':<44} {'format':<12} {'gap':>10} {'lower':>10} {'upper':>10} "
+            f"{'tolerance':>10} {'mean':>12}  verdict",
             "-" * 130,
         ]
         for result in model_results:
-            ratio = "—" if result.ratio is None else f"{result.ratio:.2f}"
             lines.append(
                 f"{result.question_id:<44} {str(result.answer_format):<12} "
-                f"{_num(result.between_sd):>16} {_num(result.within_sd):>13} {ratio:>9} "
-                f"{_num(result.gap):>10} {_num(result.grand_mean):>12}  {result.verdict}"
+                f"{_num(result.gap):>10} {_num(result.gap_lower):>10} "
+                f"{_num(result.gap_upper):>10} {_num(result.tolerance):>10} "
+                f"{_num(result.grand_mean):>12}  {result.verdict}"
             )
             lines += [_wording_line(wording) for wording in result.wordings]
         lines.append("")
     lines += [
-        "between = spread of the per-wording means; within = mean spread across samples",
-        "of one wording; ratio = between / within. gap = max-min of the wording means;",
-        "mean = grand mean. A question is wording-sensitive only when ratio > 1 AND the",
-        "gap clears the effect floor (10% of the scale), so a near-deterministic model",
-        "does not trip the gate on a trivial difference; such cases are marked negligible.",
+        "gap = max-min of the per-wording means; lower/upper = 5th/95th percentiles of",
+        f"within-wording bootstrap resamples (default: {BOOTSTRAP_RESAMPLES}, "
+        f"seed {BOOTSTRAP_SEED}).",
+        "pass = upper <= tolerance; fail = lower > tolerance; unclear = the range straddles it.",
+        "tolerance = the pre-set gap tolerance (default: 10% of the answer scale;",
+        "unbounded answers: 10% of the grand mean).",
+        "missing w00, w01 or w02, or any wording with fewer than five parsed answers, makes the",
+        "question unscorable; the other wordings cannot produce a pass on their own.",
         "",
         "indented rows are the wordings: wNN = wording index (w00 is the question's own",
         "text), n = samples asked, parsed = answers that could be read, mean and sd over",

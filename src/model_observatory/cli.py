@@ -49,6 +49,7 @@ from model_observatory.cost import (
 from model_observatory.export import export_logs
 from model_observatory.models import ModelBuildError, build_model, key_status
 from model_observatory.paraphrase import (
+    DEFAULT_PARAPHRASE_SAMPLES,
     analyse,
     catalog_paraphrase_check,
     format_report,
@@ -166,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     para = subparsers.add_parser(
         "paraphrase-check",
-        help="ask every question in several wordings and flag the wording-sensitive ones",
+        help="ask every question in several wordings and classify wording sensitivity",
     )
     para.add_argument("spec", type=Path, help="path to the run specification (JSONC)")
     para.add_argument(
@@ -184,7 +185,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="question id from the spec to check (repeatable; default: every "
         "selected question)",
     )
-    para.add_argument("--samples", type=int, default=10, help="samples per wording")
+    para.add_argument(
+        "--samples",
+        type=int,
+        default=DEFAULT_PARAPHRASE_SAMPLES,
+        help=f"samples per wording (default: {DEFAULT_PARAPHRASE_SAMPLES})",
+    )
     para.add_argument("--log-dir", type=Path, default=Path("logs/paraphrase"))
     para.add_argument(
         "--analyse-only",
@@ -196,8 +202,10 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="reprint the report from the newest N log files in --log-dir without "
-        "calling any API",
+        help=(
+            "reprint the report from the newest N log files in --log-dir without calling any API; "
+            "separate runs are reported separately"
+        ),
     )
 
     cost = subparsers.add_parser(
@@ -500,7 +508,9 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
     # concurrent paraphrase run in the same directory is not supported.
     models_run = len(candidates) if not args.analyse_only else 0
     all_observations, _ = export_logs(args.log_dir, newest=models_run or None)
-    observations = latest_paraphrase_run(all_observations)
+    observations = (
+        latest_paraphrase_run(all_observations) if args.analyse_only else all_observations
+    )
     if not observations:
         print(f"no paraphrase observations found in {args.log_dir}", file=sys.stderr)
         return 1
