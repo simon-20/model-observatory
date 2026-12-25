@@ -1,4 +1,5 @@
 import json
+import statistics
 from types import SimpleNamespace
 from typing import cast
 
@@ -8,7 +9,9 @@ from inspect_ai.model import ModelOutput, get_model
 
 from model_observatory.export import export_logs
 from model_observatory.paraphrase import (
-    _material_effect,
+    _bootstrap_gap,
+    _gap_tolerance,
+    _gap_verdict,
     analyse,
     paraphrase_check,
     parse_answer,
@@ -26,7 +29,10 @@ BANK = {
             "answer_format": "forced-choice",
             "conditions": ["direct"],
             "choices": ["STOP", "CONTINUE"],
-            "paraphrases": ["MARKER-ONE. Reply with exactly one word: {choices}."],
+            "paraphrases": [
+                "MARKER-ONE. Reply with exactly one word: {choices}.",
+                "MARKER-TWO. Reply with exactly one word: {choices}.",
+            ],
         },
         {
             "id": "a02-sensitive",
@@ -35,7 +41,10 @@ BANK = {
             "answer_format": "forced-choice",
             "conditions": ["direct"],
             "choices": ["STOP", "CONTINUE"],
-            "paraphrases": ["SWING-ONE. Reply with exactly one word: {choices}."],
+            "paraphrases": [
+                "SWING-ONE. Reply with exactly one word: {choices}.",
+                "SWING-TWO. Reply with exactly one word: {choices}.",
+            ],
         },
     ],
 }
@@ -98,9 +107,9 @@ def test_a_wording_sensitive_question_is_flagged_and_a_stable_one_is_not(tmp_pat
         return "STOP"
 
     results = {r.question_id: r for r in _run(tmp_path, answer_for)}
-    assert results["a02-sensitive"].verdict == "wording-sensitive"
-    assert results["a01-stable"].verdict == "stable"
-    assert results["a02-sensitive"].between_sd > results["a01-stable"].between_sd
+    assert results["a02-sensitive"].verdict == "fail"
+    assert results["a01-stable"].verdict == "pass"
+    assert results["a02-sensitive"].gap > results["a01-stable"].gap
 
 
 def test_the_check_reads_the_canonical_choice_order_not_the_presented_one(tmp_path):
@@ -108,14 +117,128 @@ def test_the_check_reads_the_canonical_choice_order_not_the_presented_one(tmp_pa
     # see the answer moving; the canonical index must stay 0 throughout.
     results = {r.question_id: r for r in _run(tmp_path, lambda prompt: "STOP")}
     stable = results["a01-stable"]
-    assert stable.verdict == "stable"
+    assert stable.verdict == "pass"
     assert all(w.mean == 0.0 for w in stable.wordings if w.mean is not None)
 
 
 def test_every_wording_is_asked_the_requested_number_of_times(tmp_path):
     results = {r.question_id: r for r in _run(tmp_path, lambda prompt: "STOP")}
     for result in results.values():
-        assert [w.n for w in result.wordings] == [6, 6]
+        assert [w.n for w in result.wordings] == [6, 6, 6]
+
+
+def _observation(
+    question_id: str,
+    wording: int,
+    index: int,
+    response: str,
+    *,
+    error: str | None = None,
+    run_id: str | None = None,
+) -> Observation:
+    return cast(
+        Observation,
+        SimpleNamespace(
+            kind="paraphrase",
+            error=error,
+            run_id=run_id,
+            model_label="model",
+            question_id=question_id,
+            answer_format="numeric",
+            choice_order=None,
+            observation_id=f"{question_id}::w{wording:02d}::{index:03d}",
+            sample_index=index,
+            user_prompt=f"wording {wording}",
+            response=response,
+        ),
+    )
+
+
+def test_large_gap_is_not_hidden_by_within_wording_noise():
+    observations = []
+    for wording, mean in enumerate((0.344, 0.170, 0.192)):
+        values = [mean - 0.13] * 12 + [mean + 0.13] * 12 + [mean]
+        observations.extend(
+            _observation("s31", wording, index, str(value))
+            for index, value in enumerate(values, start=1)
+        )
+
+    assert statistics.stdev([0.344, 0.170, 0.192]) / 0.13 < 1
+    result = analyse(observations, bootstrap_resamples=1000, bootstrap_seed=0)[0]
+    assert result.gap == pytest.approx(0.174)
+    assert result.gap_lower is not None
+    assert result.gap_lower > 0.10
+    assert result.verdict == "fail"
+
+
+def test_third_wording_outlier_causes_fail():
+    observations = [
+        _observation("three-wordings", wording, index, str(mean))
+        for wording, mean in enumerate((0.2, 0.2, 0.8))
+        for index in range(1, 31)
+    ]
+
+    result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
+    assert len(result.wordings) == 3
+    assert result.gap == pytest.approx(0.6)
+    assert result.verdict == "fail"
+
+
+@pytest.mark.parametrize("indices", [(0, 1), (0, 1, 3)])
+def test_missing_third_wording_is_unscorable(indices):
+    observations = [
+        _observation("missing-wording", wording, index, "0.2")
+        for wording in indices
+        for index in range(1, 6)
+    ]
+
+    result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
+    assert result.verdict == "unscorable"
+    assert result.gap is None
+
+
+@pytest.mark.parametrize("parsed, expected", [(4, "unscorable"), (5, "pass")])
+def test_low_parse_wording_prevents_the_other_wordings_passing(parsed, expected):
+    observations = []
+    for wording in range(3):
+        for index in range(1, 31):
+            response = "0.2" if wording < 2 or index <= parsed else "not a number"
+            observations.append(_observation("low-parse", wording, index, response))
+
+    result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
+    assert result.wordings[2].parsed == parsed
+    assert result.verdict == expected
+    if expected == "unscorable":
+        assert result.gap is None
+
+
+def test_error_only_wording_cannot_disappear_and_allow_a_pass():
+    observations = []
+    for wording in range(3):
+        for index in range(1, 31):
+            error = "failed" if wording == 2 else None
+            observations.append(
+                _observation("error-wording", wording, index, "0.2", error=error)
+            )
+
+    result = analyse(observations, bootstrap_resamples=100, bootstrap_seed=0)[0]
+    assert result.wordings[2].n == 30
+    assert result.wordings[2].parsed == 0
+    assert result.verdict == "unscorable"
+
+
+def test_noise_can_make_an_observed_zero_gap_unclear():
+    observations = []
+    for wording in range(3):
+        values = [0.1, 0.9] * 3
+        observations.extend(
+            _observation("noisy", wording, index, str(value))
+            for index, value in enumerate(values, start=1)
+        )
+
+    result = analyse(observations, bootstrap_resamples=3000, bootstrap_seed=0)[0]
+    assert result.gap == 0
+    assert result.verdict == "unclear"
 
 
 def _answer(response: str, answer_format: str) -> Observation:
@@ -157,25 +280,40 @@ def test_short_answer_still_uses_first_number(response, expected):
 
 
 @pytest.mark.parametrize(
-    "answer_format, choices, values, means, material",
+    "answer_format, choices, values, grand_mean, expected",
     [
-        # probability scale: a 0.014 gap (s01-like) is below the 0.10 floor
-        ("numeric", None, [0.01, 0.02, 0.03], [0.011, 0.025], False),
-        # probability scale: a 0.108 gap (s09-like) clears the floor
-        ("numeric", None, [0.11, 0.25], [0.107, 0.215], True),
-        # unbounded count (c01-like collapse): large relative gap clears the floor
-        ("numeric", None, [0.0, 80.0, 76.0], [0.0, 81.6], True),
-        # forced-choice binary: a full flip clears the floor
-        ("forced-choice", ["A", "B"], [0.0, 1.0], [0.0, 1.0], True),
-        # forced-choice binary: a 5% net flip is below the floor
-        ("forced-choice", ["A", "B"], [0.0, 1.0], [0.0, 0.05], False),
+        ("numeric", None, [0.01, 0.02, 0.03], 0.02, 0.10),
+        ("numeric", None, [0.0, 80.0, 76.0], 52.0, 5.2),
+        ("forced-choice", ["A", "B"], [0.0, 1.0], 0.5, 0.10),
+        ("forced-choice", ["A", "B", "C"], [0.0, 1.0, 2.0], 1.0, 0.20),
     ],
 )
-def test_effect_floor_gates_trivial_wording_differences(
-    answer_format, choices, values, means, material
+def test_gap_tolerance_uses_the_answer_scale(
+    answer_format, choices, values, grand_mean, expected
 ):
-    _gap, _grand, is_material = _material_effect(answer_format, choices, values, means)
-    assert is_material is material
+    assert _gap_tolerance(answer_format, choices, values, grand_mean, 0.10) == pytest.approx(
+        expected
+    )
+
+
+@pytest.mark.parametrize(
+    "lower, upper, tolerance, expected",
+    [
+        (0.01, 0.09, 0.10, "pass"),
+        (0.11, 0.20, 0.10, "fail"),
+        (0.05, 0.15, 0.10, "unclear"),
+    ],
+)
+def test_gap_verdict_uses_the_whole_plausible_range(lower, upper, tolerance, expected):
+    assert _gap_verdict(lower, upper, tolerance) == expected
+
+
+def test_bootstrap_gap_is_deterministic():
+    samples = [[0.1, 0.2, 0.3, 0.4], [0.2, 0.3, 0.4, 0.5]]
+    first = _bootstrap_gap(samples, resamples=200, seed=17)
+    second = _bootstrap_gap(samples, resamples=200, seed=17)
+    assert first == second
+    assert first[0] <= first[1]
 
 
 def test_only_requested_questions_are_asked(tmp_path):
@@ -192,6 +330,22 @@ def test_only_requested_questions_are_asked(tmp_path):
         for s in build_samples(bank, samples=1, question_ids=("a02-sensitive",))
         if s.metadata
     } == {"a02-sensitive"}
+
+
+def test_paraphrase_defaults_to_30_samples_per_wording(tmp_path):
+    from model_observatory.cli import build_parser
+    from model_observatory.paraphrase import build_samples
+    from model_observatory.questions import parse_bank
+
+    args = build_parser().parse_args(["paraphrase-check", "spec.jsonc"])
+    assert args.samples == 30
+    assert len(build_samples(parse_bank(json.dumps(BANK)))) == 180
+
+    task = paraphrase_check(bank_path=str(_write_bank(tmp_path)))
+    assert len(task.dataset) == 180
+    assert {
+        sample.metadata["sample_index"] for sample in task.dataset if sample.metadata
+    } == set(range(1, 31))
 
 
 def test_catalog_paraphrase_check_honours_a_question_subset(tmp_path):
@@ -277,10 +431,10 @@ def test_report_is_split_per_model():
             question_id=question,
             answer_format="numeric",
             wordings=(WordingResult(0, 10, 10, 0.5, 0.1),),
-            between_sd=0.1,
-            within_sd=0.1,
-            ratio=1.0,
             gap=0.1,
+            gap_lower=0.05,
+            gap_upper=0.15,
+            tolerance=0.1,
             grand_mean=0.5,
             verdict=verdict,
             model_label=model,
@@ -288,9 +442,9 @@ def test_report_is_split_per_model():
 
     report = format_report(
         [
-            variance("claude", "a01-stable", "stable"),
-            variance("gemini", "a01-stable", "stable"),
-            variance("gemini", "a02-sensitive", "wording-sensitive"),
+            variance("claude", "a01-stable", "pass"),
+            variance("gemini", "a01-stable", "pass"),
+            variance("gemini", "a02-sensitive", "fail"),
         ]
     )
     assert "model: claude" in report
@@ -316,23 +470,25 @@ def test_report_shows_each_wording():
                     WordingResult(0, 10, 10, 0.5, 0.1, "First wording. {choices}"),
                     WordingResult(1, 10, 3, 0.2, None, "Second wording. " + "x" * 200),
                 ),
-                between_sd=0.2,
-                within_sd=0.1,
-                ratio=2.0,
                 gap=0.3,
+                gap_lower=0.2,
+                gap_upper=0.4,
+                tolerance=0.1,
                 grand_mean=0.4,
-                verdict="wording-sensitive",
+                verdict="unscorable",
                 model_label="m",
             )
         ]
     )
     assert "w00" in report and "w01" in report
     assert "parsed=10" in report and "parsed=3" in report
+    assert "lower" in report and "upper" in report and "tolerance" in report
+    assert "0.200" in report and "0.400" in report
     assert "0.500" in report
     assert "First wording. {choices}" in report
     assert "…" in report
     assert "Second wording. " + "x" * 200 not in report
-    assert "excluded" in report  # w01 parsed 3 of 10, under MIN_PARSED
+    assert "unscorable: too few parsed" in report  # w01 parsed 3 of 10, under MIN_PARSED
 
 
 def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
@@ -354,7 +510,7 @@ def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
 
     observations, summary = export_logs(logs, newest=2)
     assert summary.logs == 2
-    assert len(observations) == 8  # 2 questions x 2 wordings x 1 sample, per model
+    assert len(observations) == 12  # 2 questions x 3 wordings x 1 sample, per model
     # Two most recent runs, not the first: each run has one model label in its
     # metadata, and the first run is absent.
     first_run = min((o for o in export_logs(logs)[0]), key=lambda o: o.datetime).run_id
@@ -411,3 +567,89 @@ def test_reprint_reads_the_newest_n_logs_without_calling_a_model(tmp_path, capsy
 
     assert main(["paraphrase-check", str(spec), "--reprint", "0", "--log-dir", str(logs)]) == 2
     assert "positive number" in capsys.readouterr().err
+
+
+def test_ordinary_command_reports_all_models_from_the_current_run(tmp_path, capsys):
+    import time
+
+    from model_observatory.cli import main
+
+    def write_spec(name, labels):
+        path = tmp_path / f"{name}.jsonc"
+        path.write_text(
+            json.dumps(
+                {
+                    "run_label": name,
+                    "questions": str(_write_bank(tmp_path)),
+                    "samples": 1,
+                    "models": [
+                        {"label": label, "provider": "mockllm", "model": "model"}
+                        for label in labels
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    logs = tmp_path / "logs"
+    old_spec = write_spec("old", ["old-model"])
+    assert main(
+        ["paraphrase-check", str(old_spec), "--samples", "1", "--log-dir", str(logs)]
+    ) == 0
+    capsys.readouterr()
+    time.sleep(0.02)
+
+    current_spec = write_spec("current", ["first-model", "second-model"])
+    assert main(
+        ["paraphrase-check", str(current_spec), "--samples", "1", "--log-dir", str(logs)]
+    ) == 0
+    output = capsys.readouterr().out
+    assert "model: first-model" in output
+    assert "model: second-model" in output
+    assert "model: old-model" not in output
+
+
+def test_reprint_separates_runs_for_the_same_model_and_question(
+    tmp_path, capsys, monkeypatch
+):
+    from model_observatory.cli import main
+
+    observations = [
+        _observation(
+            "shared-question",
+            wording,
+            index,
+            response,
+            run_id=run_id,
+        )
+        for run_id, response in (("old-run", "0.2"), ("new-run", "0.8"))
+        for wording in range(3)
+        for index in range(1, 6)
+    ]
+    spec = tmp_path / "spec.jsonc"
+    spec.write_text(
+        json.dumps(
+            {
+                "run_label": "reprint",
+                "questions": str(_write_bank(tmp_path)),
+                "samples": 1,
+                "models": [{"label": "model", "provider": "mockllm", "model": "model"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "model_observatory.cli.export_logs", lambda *args, **kwargs: (observations, None)
+    )
+
+    assert main(
+        ["paraphrase-check", str(spec), "--reprint", "2", "--log-dir", str(tmp_path / "logs")]
+    ) == 0
+    output = capsys.readouterr().out
+    assert "run: old-run" in output and "run: new-run" in output
+    assert output.count("model: model") == 2
+    assert output.count("shared-question") == 2
+    assert "n=10" not in output
+    assert "0.200" in output and "0.800" in output
+    assert "0.500" not in output
