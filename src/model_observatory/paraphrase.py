@@ -514,8 +514,7 @@ def format_report(results: list[QuestionVariance]) -> str:
             "",
             f"{'question':<44} {'format':<12} {'between':>16} {'within':>13} "
             f"{'ratio':>9} {'gap':>10} {'mean':>12}  verdict",
-            f"{'':<44} {'':<12} {'paraphrases':>16} {'samples':>13} "
-            f"{'':>9} {'':>10} {'':>12}",
+            f"{'':<44} {'':<12} {'paraphrases':>16} {'samples':>13} {'':>9} {'':>10} {'':>12}",
             "-" * 130,
         ]
         for result in model_results:

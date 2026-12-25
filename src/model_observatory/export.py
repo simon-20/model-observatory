@@ -187,9 +187,7 @@ def _dataset_sample_ids(log: EvalLog) -> set[str]:
     return {str(sample_id) for sample_id in (dataset.sample_ids or [])}
 
 
-def observations_from_log(
-    log: EvalLog, *, legacy_map: Any = None
-) -> Iterator[Observation]:
+def observations_from_log(log: EvalLog, *, legacy_map: Any = None) -> Iterator[Observation]:
     """Project one Inspect log into observation records.
 
     `legacy_map` is an optional compatibility map; when given, legacy bank rows
@@ -262,9 +260,7 @@ def _observation(
         run_id=run_id,
         eval_id=eval_id,
         sample_uuid=sample.uuid,
-        model_label=str(
-            meta.get("model_label") or run_metadata.get("model_label") or model_string
-        ),
+        model_label=str(meta.get("model_label") or run_metadata.get("model_label") or model_string),
         model_string=model_string,
         provider_model_version=_provider_model_version(output, call_response),
         provider_route=_str_or_none((call_response or {}).get("provider")),

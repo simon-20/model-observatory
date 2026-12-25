@@ -142,19 +142,13 @@ def parity_problems(bank, catalog) -> list[str]:
             expected = legacy.render(condition, index, framings=bank.generic_framings)
             actual = question.render(condition, index)
             if expected != actual:
-                problems.append(
-                    f"{question.id}::{condition}::{index:03d}: rendered prompt differs"
-                )
+                problems.append(f"{question.id}::{condition}::{index:03d}: rendered prompt differs")
                 break
             if question.expected_for(index) != legacy.expected_for(index):
-                problems.append(
-                    f"{question.id}::{condition}::{index:03d}: expected answer differs"
-                )
+                problems.append(f"{question.id}::{condition}::{index:03d}: expected answer differs")
                 break
             if question.ordered_choices(index) != legacy.ordered_choices(index):
-                problems.append(
-                    f"{question.id}::{condition}::{index:03d}: choice order differs"
-                )
+                problems.append(f"{question.id}::{condition}::{index:03d}: choice order differs")
                 break
     return problems
 

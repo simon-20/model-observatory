@@ -190,8 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=None,
         metavar="ID",
-        help="question id from the spec to check (repeatable; default: every "
-        "selected question)",
+        help="question id from the spec to check (repeatable; default: every selected question)",
     )
     para.add_argument("--samples", type=int, default=10, help="samples per wording")
     para.add_argument("--log-dir", type=Path, default=Path("logs/paraphrase"))
@@ -205,8 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="reprint the report from the newest N log files in --log-dir without "
-        "calling any API",
+        help="reprint the report from the newest N log files in --log-dir without calling any API",
     )
 
     cost = subparsers.add_parser(
@@ -392,9 +390,7 @@ def _cost(args: argparse.Namespace) -> int:
         unknown = [question_id for question_id in ids if question_id not in catalog.by_id]
         if unknown:
             raise CostError(f"catalog has no question(s): {', '.join(unknown)}")
-        cells = len(
-            catalog_expected_cells(catalog, ids, samples=1)
-        )
+        cells = len(catalog_expected_cells(catalog, ids, samples=1))
         print(
             f"{args.catalog}: {len(ids)} selected question(s), {cells} cell(s)",
             file=sys.stderr,
@@ -460,14 +456,10 @@ def _paraphrase(spec: RunSpec, args: argparse.Namespace) -> int:
         if args.model:
             wanted = set(args.model)
             candidates = [
-                m
-                for m in candidates
-                if wanted.intersection((m.label, m.model, m.model_string))
+                m for m in candidates if wanted.intersection((m.label, m.model, m.model_string))
             ]
             missing = wanted - {
-                name
-                for m in spec.models
-                for name in (m.label, m.model, m.model_string)
+                name for m in spec.models for name in (m.label, m.model, m.model_string)
             }
             if missing:
                 raise ValueError(
@@ -537,9 +529,7 @@ def _catalog_diff(before: Path, after: Path) -> int:
     added = sorted(set(new) - set(old))
     retired = sorted(set(old) - set(new))
     changed = sorted(
-        question_id
-        for question_id in set(old) & set(new)
-        if old[question_id] != new[question_id]
+        question_id for question_id in set(old) & set(new) if old[question_id] != new[question_id]
     )
     print(f"added:   {len(added)}")
     for question_id in added:
@@ -603,17 +593,13 @@ def _paraphrase_questions(spec: RunSpec, requested: list[str] | None) -> tuple[s
         known = set(spec.question_ids)
         missing = [question_id for question_id in requested if question_id not in known]
         if missing:
-            raise ValueError(
-                f"question id(s) not selected by this spec: {', '.join(missing)}"
-            )
+            raise ValueError(f"question id(s) not selected by this spec: {', '.join(missing)}")
         return tuple(dict.fromkeys(requested))
     bank = load_bank(Path(resolve_bank_path(spec)))
     known = {question.id for question in bank.questions}
     missing = [question_id for question_id in requested if question_id not in known]
     if missing:
-        raise ValueError(
-            f"question id(s) not in the bank: {', '.join(missing)}"
-        )
+        raise ValueError(f"question id(s) not in the bank: {', '.join(missing)}")
     return tuple(dict.fromkeys(requested))
 
 
@@ -748,9 +734,7 @@ def _check_catalog(spec: RunSpec) -> int:
         )
 
         if model.is_manual:
-            expected = catalog_expected_cells(
-                catalog, spec.question_ids, samples=samples
-            )
+            expected = catalog_expected_cells(catalog, spec.question_ids, samples=samples)
             problems += _check_catalog_manual(model, spec, expected)
             continue
 
@@ -772,7 +756,7 @@ def _check_catalog(spec: RunSpec) -> int:
     if spec.meta_prompt:
         print(f"meta system: {spec.meta_system_prompt!r}")
 
-    registry_path = (spec.resolve_catalog().parent / "released.json")
+    registry_path = spec.resolve_catalog().parent / "released.json"
     if registry_path.exists():
         problems += _check_registry(catalog, registry_path)
     if problems:
@@ -961,6 +945,7 @@ def _report_scores(observations: list[Observation]) -> None:
         if str(note).startswith("not scored") and "identity call" not in str(note):
             print(f"  {count} row(s) {note}", file=sys.stderr)
 
+
 def _export(
     log_dir: Path,
     output: Path | None,
@@ -1115,9 +1100,7 @@ def _hand_template(spec: RunSpec, label: str, output: Path | None) -> int:
             selection = load_selection(spec)
             assert selection.catalog is not None
             catalog = selection.catalog
-            cells = catalog_expected_cells(
-                catalog, spec.question_ids, samples=samples
-            )
+            cells = catalog_expected_cells(catalog, spec.question_ids, samples=samples)
             by_id = {question.id: question for question in catalog.select(spec.question_ids)}
             for question_id, condition, index in cells:
                 question = by_id[question_id]

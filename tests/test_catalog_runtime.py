@@ -225,20 +225,14 @@ def test_manual_catalog_run_requires_and_verifies_hashes(tmp_path, quiet):
     for row in rows:
         row["response"] = "0.5"
         row["collected_at"] = "2026-12-04T00:00:00Z"
-    template_path.write_text(
-        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
-    )
+    template_path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
     summary = run_collection(load_spec(spec_path), log_dir=tmp_path / "logs", log=quiet)
     assert summary.complete
 
     # A changed hash must fail loudly, before any answer is attributed.
     rows[0]["prompt_sha256"] = "0" * 64
-    template_path.write_text(
-        "\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8"
-    )
-    summary = run_collection(
-        load_spec(spec_path), log_dir=tmp_path / "logs2", log=quiet
-    )
+    template_path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    summary = run_collection(load_spec(spec_path), log_dir=tmp_path / "logs2", log=quiet)
     assert not summary.complete
     assert any("sample(s) recorded errors" in problem for problem in summary.problems)
 

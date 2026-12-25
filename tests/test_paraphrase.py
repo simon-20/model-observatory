@@ -183,9 +183,10 @@ def test_only_requested_questions_are_asked(tmp_path):
     from model_observatory.questions import parse_bank
 
     bank = parse_bank(json.dumps(BANK))
-    assert {
-        s.metadata["question_id"] for s in build_samples(bank, samples=1) if s.metadata
-    } == {"a01-stable", "a02-sensitive"}
+    assert {s.metadata["question_id"] for s in build_samples(bank, samples=1) if s.metadata} == {
+        "a01-stable",
+        "a02-sensitive",
+    }
     assert {
         s.metadata["question_id"]
         for s in build_samples(bank, samples=1, question_ids=("a02-sensitive",))
@@ -251,8 +252,17 @@ def test_paraphrase_cli_rejects_unknown_questions_and_models(tmp_path):
     assert main(["paraphrase-check", str(spec), "--question", "nope"]) == 2
     assert main(["paraphrase-check", str(spec), "--model", "nope"]) == 2
     # A model id (the spec's `model` field) is as valid as its label.
-    assert main(["paraphrase-check", str(spec), "--model", "model", "--analyse-only",
-                  "--log-dir", str(tmp_path / "logs")]) in (0, 1)
+    assert main(
+        [
+            "paraphrase-check",
+            str(spec),
+            "--model",
+            "model",
+            "--analyse-only",
+            "--log-dir",
+            str(tmp_path / "logs"),
+        ]
+    ) in (0, 1)
 
 
 def test_report_is_split_per_model():
@@ -333,9 +343,7 @@ def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
     logs = tmp_path / "logs"
     for label in ("first", "second", "third"):
         inspect_eval(
-            paraphrase_check(
-                bank_path=str(_write_bank(tmp_path)), samples=1
-            ),
+            paraphrase_check(bank_path=str(_write_bank(tmp_path)), samples=1),
             model=[get_model("mockllm/model")],
             log_dir=str(logs),
             log_model_api=True,
@@ -349,9 +357,7 @@ def test_export_newest_limits_to_the_n_most_recent_logs(tmp_path):
     assert len(observations) == 8  # 2 questions x 2 wordings x 1 sample, per model
     # Two most recent runs, not the first: each run has one model label in its
     # metadata, and the first run is absent.
-    first_run = min(
-        (o for o in export_logs(logs)[0]), key=lambda o: o.datetime
-    ).run_id
+    first_run = min((o for o in export_logs(logs)[0]), key=lambda o: o.datetime).run_id
     assert first_run not in {o.run_id for o in observations}
 
     everything, summary = export_logs(logs)
@@ -378,9 +384,7 @@ def test_reprint_reads_the_newest_n_logs_without_calling_a_model(tmp_path, capsy
                     "run_label": label,
                     "questions": str(_write_bank(tmp_path)),
                     "samples": 1,
-                    "models": [
-                        {"label": label, "provider": "mockllm", "model": "model"}
-                    ],
+                    "models": [{"label": label, "provider": "mockllm", "model": "model"}],
                 }
             ),
             encoding="utf-8",

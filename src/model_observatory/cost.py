@@ -225,7 +225,8 @@ PROVIDERS: tuple[str, ...] = tuple(_RAW["providers"])
 #: parameter; OpenRouter has no equivalent, so a tier must never discount it.
 PROVIDER_TIERS: dict[str, dict[str, float]] = {
     name: {k: float(v) for k, v in (block.get("tiers") or DISCOUNTS).items()}
-    for name, block in _RAW["providers"].items()}
+    for name, block in _RAW["providers"].items()
+}
 
 
 # Native first-party providers expose batch pricing as a standard 50%-off tier (and
@@ -274,6 +275,7 @@ def reload_prices() -> None:
     for provider, native in _NATIVE_PROVIDER_TIERS.items():
         PROVIDER_TIERS.setdefault(provider, {}).update(native)
     TIERS = tuple(sorted({tier for tiers in PROVIDER_TIERS.values() for tier in tiers}))
+
 
 #: extra_body `service_tier` values -> our tier names. "flex" is Doubleword's async tier.
 _SERVICE_TIER_TO_TIER: dict[str, str] = {"flex": "async", "batch": "batch"}
@@ -391,11 +393,7 @@ def lookup(name: str, provider: str | None = None) -> Price:
         raise CostError(f"no model matches {name!r}; use --list-models to see what is priced")
     # A name that ends a label is that model's own name, not a prefix of a longer
     # variant: `glm-5-3` must not resolve to `zai-glm-5-3-flash`.
-    suffix = [
-        key
-        for key in candidates
-        if normalise(PRICES[key].label).endswith(normalise(name))
-    ]
+    suffix = [key for key in candidates if normalise(PRICES[key].label).endswith(normalise(name))]
     if suffix:
         candidates = suffix
     # The estimate is rough, so any remaining ambiguity takes the cheapest match
@@ -803,9 +801,7 @@ def fetch_meta_prices() -> dict[str, dict[str, float]]:
     text models are returned; image, speech and segmentation prices are billed
     per item and cannot be expressed as token rates.
     """
-    request = urllib.request.Request(
-        META_PRICING_URL, headers={"User-Agent": "model-observatory"}
-    )
+    request = urllib.request.Request(META_PRICING_URL, headers={"User-Agent": "model-observatory"})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
         text = response.read().decode("utf-8", errors="replace")
     return parse_meta_pricing(text)
@@ -835,9 +831,7 @@ def parse_meta_pricing(markdown: str) -> dict[str, dict[str, float]]:
             continue
         header, rows = table
         for model_id in ids:
-            in_out = _meta_token_rates(
-                header, rows, contributor=model_id.endswith("-contributor")
-            )
+            in_out = _meta_token_rates(header, rows, contributor=model_id.endswith("-contributor"))
             if in_out is not None:
                 models[model_id] = in_out
     return models
@@ -884,9 +878,7 @@ def _meta_token_rates(
     when the table is not a per-million-token table.
     """
     wanted = "contributor mode" if contributor else "standard mode"
-    column = next(
-        (i for i, cell in enumerate(header) if wanted in cell.lower()), None
-    )
+    column = next((i for i, cell in enumerate(header) if wanted in cell.lower()), None)
     if column is None and not contributor:
         column = 1 if len(header) > 1 else None
     if column is None:

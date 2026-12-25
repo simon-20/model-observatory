@@ -450,9 +450,7 @@ def load_selection(spec: RunSpec) -> Selection:
         catalog = load_catalog(spec.resolve_catalog())
         for question_id in spec.question_ids:
             if question_id not in catalog.by_id:
-                raise CatalogError(
-                    f"selected question {question_id!r} is not in the catalog"
-                )
+                raise CatalogError(f"selected question {question_id!r} is not in the catalog")
         digest = selection_sha256(
             catalog,
             spec.question_ids,
@@ -668,9 +666,7 @@ def _prepare(
     else:
         assert selection.bank is not None
         cells = expected_cells(selection.bank, samples=samples, conditions=spec.conditions)
-    expected = {
-        cell_id(question_id, condition, index) for question_id, condition, index in cells
-    }
+    expected = {cell_id(question_id, condition, index) for question_id, condition, index in cells}
     if spec.meta_prompt_for(model_spec):
         expected.add(cell_id("meta", "direct", 1))
     expected_ids = frozenset(expected)
@@ -819,9 +815,7 @@ def _meta_system_prompt(spec: RunSpec, selection: Selection) -> str | None:
     return selection.meta_system_prompt
 
 
-def _inventory(
-    selection: Selection, spec: RunSpec, model: ModelSpec
-) -> dict[str, Any]:
+def _inventory(selection: Selection, spec: RunSpec, model: ModelSpec) -> dict[str, Any]:
     """The resolved cells for one model, plus the selected content they came from."""
     samples = spec.samples_for(model)
     if selection.is_catalog:
@@ -881,9 +875,7 @@ def _run_metadata(
 
 
 def _planned_calls(spec: RunSpec, selection: Selection, models: list[ModelSpec]) -> int:
-    cells = len(
-        selection.cells(None if selection.is_catalog else spec.conditions)
-    )
+    cells = len(selection.cells(None if selection.is_catalog else spec.conditions))
     total = 0
     for model in models:
         total += cells * spec.samples_for(model)

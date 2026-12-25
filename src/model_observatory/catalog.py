@@ -442,9 +442,7 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
     for condition in conditions:
         if condition == _DIRECT:
             if _DIRECT in prompts and prompts[_DIRECT] != text:
-                raise CatalogError(
-                    f"{context}: prompts.direct must equal 'text' when present"
-                )
+                raise CatalogError(f"{context}: prompts.direct must equal 'text' when present")
             continue
         if condition not in prompts:
             raise CatalogError(
@@ -491,16 +489,12 @@ def _check_prompt_placeholders(
     variant_names = set(variants[0]) - {"expected"} if variants else set()
     for condition in conditions:
         prompt = (
-            text
-            if condition == _DIRECT and condition not in prompts
-            else prompts.get(condition)
+            text if condition == _DIRECT and condition not in prompts else prompts.get(condition)
         )
         if prompt is None:
             continue
         used = set(_PLACEHOLDER.findall(prompt))
-        unknown = sorted(
-            used - {"choices", "question"} - variant_names
-        )
+        unknown = sorted(used - {"choices", "question"} - variant_names)
         if unknown:
             raise CatalogError(
                 f"{context}: prompts.{condition} uses undeclared placeholder(s) {unknown}"
@@ -555,9 +549,7 @@ def load_release_registry(path: Path) -> dict[str, str]:
     return dict(questions)
 
 
-def check_release_registry(
-    catalog: QuestionCatalog, registry: Mapping[str, str]
-) -> list[str]:
+def check_release_registry(catalog: QuestionCatalog, registry: Mapping[str, str]) -> list[str]:
     """Every way the catalog violates the released baseline; empty when clean."""
     problems: list[str] = []
     for question_id, pinned in sorted(registry.items()):
