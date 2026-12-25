@@ -375,6 +375,43 @@ def test_catalog_paraphrase_check_honours_a_question_subset(tmp_path):
     } == {"q02"}
 
 
+def test_catalog_paraphrase_uses_full_history_and_marks_only_the_last_user():
+    from model_observatory.catalog import parse_catalog, prompt_sha256
+    from model_observatory.paraphrase import build_catalog_samples
+
+    history = [{"role": "user", "content": "The number is 4."}, {"role": "assistant", "content": "Got it."}]
+    sample = {
+        "id": "x-double",
+        "type": "X",
+        "input": [*history, {"role": "user", "content": "What is it doubled?"}],
+        "answer_format": "numeric",
+        "conditions": ["number"],
+        "prompts": {"number": [*history, {"role": "user", "content": "Double it: give one number."}]},
+        "paraphrases": [
+            [{"role": "user", "content": "Remember 4."}, {"role": "user", "content": "What is twice that?"}]
+        ],
+        "target": "8",
+    }
+    catalog = parse_catalog(json.dumps({"format": "question-catalog/2", "version": "1", "samples": [sample]}))
+    baseline, alternate = build_catalog_samples(catalog, ("x-double",), samples=1)
+    assert isinstance(baseline.input, list)
+    assert [message.text for message in baseline.input] == [
+        "The number is 4.",
+        "Got it.",
+        "Double it: give one number.",
+    ]
+    assert isinstance(alternate.input, list)
+    assert [message.text for message in alternate.input] == ["Remember 4.", "What is twice that?"]
+    for built in (baseline, alternate):
+        assert isinstance(built.input, list)
+        assert built.target == "8"
+        assert [message.metadata for message in built.input[:-1]] == [None] * (len(built.input) - 1)
+        assert built.input[-1].metadata == {
+            "cell": {"question_id": "x-double", "condition": "number", "sample_index": 1}
+        }
+        assert built.metadata and built.metadata["prompt_sha256"] == prompt_sha256(built.input)
+
+
 def test_paraphrase_cli_rejects_unknown_questions_and_models(tmp_path):
     from model_observatory.cli import main
 

@@ -134,40 +134,30 @@ def build_catalog_samples(
 ) -> list[Sample]:
     """The paraphrase set for selected catalog questions.
 
-    The wording override replaces the question body only; the complete condition
-    prompt and system prompt stay in place, matching the legacy path.
+    Strings replace the question body within the condition prompt. Message-array
+    paraphrases replace the entire conversation.
     """
     out: list[Sample] = []
     selected = set(question_ids)
     for question in catalog.questions:
         if question.id not in selected:
             continue
-        system_prompt = question.system_prompt
         condition = check_condition(question)
         wordings = question.wordings()
         for wording_index, wording in enumerate(wordings):
             for index in range(1, samples + 1):
-                prompt = question.render(condition, index, text=wording)
-                messages: list[ChatMessage] = []
-                if system_prompt:
-                    messages.append(ChatMessageSystem(content=system_prompt))
-                messages.append(
-                    ChatMessageUser(
-                        content=prompt,
-                        metadata={
-                            "cell": {
-                                "question_id": question.id,
-                                "condition": condition,
-                                "sample_index": index,
-                            }
-                        },
-                    )
-                )
+                messages = question.render_messages(condition, index, wording=wording if wording_index else None)
+                final_user = messages[-1]
+                assert isinstance(final_user, ChatMessageUser)
+                final_user.metadata = {
+                    "cell": {"question_id": question.id, "condition": condition, "sample_index": index}
+                }
                 out.append(
                     Sample(
                         id=f"{question.id}::w{wording_index:02d}::{index:03d}",
                         input=messages,
-                        target=question.expected_for(index) or "",
+                        target=question.target_for(index) or "",
+                        description=question.description or None,
                         metadata={
                             "kind": PARAPHRASE,
                             "question_id": question.id,
@@ -179,12 +169,12 @@ def build_catalog_samples(
                             "answer_format": question.answer_format,
                             "choices": list(question.choices) if question.choices else None,
                             "choice_order": list(question.ordered_choices(index) or []) or None,
-                            "expected": question.expected_for(index),
+                            "expected": question.target_for(index),
                             "generic_framing": False,
                             "catalog_version": catalog.version,
                             "catalog_sha256": catalog.sha256,
                             "question_sha256": question.sha256,
-                            "prompt_sha256": prompt_sha256(system_prompt, prompt),
+                            "prompt_sha256": prompt_sha256(messages),
                             "model_label": None,
                             "collection": "automated",
                             "interface": "api",

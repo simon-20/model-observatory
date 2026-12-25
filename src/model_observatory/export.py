@@ -22,6 +22,7 @@ from typing import Any
 
 from inspect_ai.event import ModelEvent
 from inspect_ai.log import EvalLog, EvalSample, list_eval_logs, read_eval_log
+from inspect_ai.model import ChatMessage, ChatMessageUser
 
 from model_observatory.catalog import prompt_sha256
 from model_observatory.compat import resolve_legacy_identity
@@ -251,6 +252,14 @@ def _observation(
     inventory = run_metadata.get("inventory") or {}
 
     sample_error = sample.error.message if sample.error else None
+    input_messages = _input_messages(sample)
+    system_messages = [message.text for message in input_messages if message.role == "system"]
+    user_prompt = next((message.text for message in reversed(input_messages) if message.role == "user"), "")
+    analysis_input = (
+        [message.model_dump(mode="json") for message in input_messages]
+        if len(system_messages) > 1 or len(input_messages) - len(system_messages) > 1
+        else None
+    )
 
     return Observation(
         observation_id=str(sample.id),
@@ -276,9 +285,9 @@ def _observation(
         variant_index=meta.get("variant_index"),
         expected=meta.get("expected"),
         generic_framing=meta.get("generic_framing"),
-        system_prompt=_system_prompt(sample),
-        user_prompt=_user_prompt(sample),
-        messages=[m.model_dump(mode="json") for m in (sample.messages or [])],
+        system_prompt=system_messages[0] if system_messages else None,
+        user_prompt=user_prompt,
+        messages=[m.model_dump(mode="json") for m in sample.messages] if sample.messages else analysis_input or [],
         params=params,
         response=output.completion if output else "",
         stop_reason=_stop_reason(output),
@@ -298,8 +307,7 @@ def _observation(
         catalog_version=meta.get("catalog_version") or inventory.get("catalog_version"),
         catalog_sha256=meta.get("catalog_sha256") or inventory.get("catalog_sha256"),
         question_sha256=meta.get("question_sha256"),
-        prompt_sha256=meta.get("prompt_sha256")
-        or _derived_prompt_sha256(_system_prompt(sample), _user_prompt(sample)),
+        prompt_sha256=meta.get("prompt_sha256") or prompt_sha256(input_messages),
         selection_sha256=meta.get("selection_sha256") or inventory.get("selection_sha256"),
         question_hash_source="catalog" if meta.get("question_sha256") else None,
         scoring_version=meta.get("scoring_version"),
@@ -308,12 +316,8 @@ def _observation(
         inspect_version=inspect_version,
         api_fields_unavailable=list(output_metadata.get("api_fields_unavailable") or []),
         collection_metadata=output_metadata or None,
+        _analysis_input=analysis_input,
     )
-
-
-def _derived_prompt_sha256(system_prompt: str | None, user_prompt: str) -> str:
-    """The prompt hash for a legacy row, from its stored prompts."""
-    return prompt_sha256(system_prompt, user_prompt)
 
 
 def _last_model_event(sample: EvalSample) -> ModelEvent | None:
@@ -365,25 +369,16 @@ def _stop_details(output: Any) -> dict[str, Any] | None:
     return details.model_dump(mode="json") if hasattr(details, "model_dump") else dict(details)
 
 
-def _system_prompt(sample: EvalSample) -> str | None:
-    for message in _input_messages(sample):
-        if message.role == "system":
-            return message.text
-    return None
-
-
-def _user_prompt(sample: EvalSample) -> str:
-    for message in reversed(_input_messages(sample)):
-        if message.role == "user":
-            return message.text
-    return ""
-
-
-def _input_messages(sample: EvalSample) -> list[Any]:
+def _input_messages(sample: EvalSample) -> list[ChatMessage]:
     """The messages as sent, preferring the sample input over the final transcript."""
     if isinstance(sample.input, list) and sample.input:
         return list(sample.input)
-    return [m for m in (sample.messages or []) if m.role in ("system", "user")]
+    transcript = sample.messages or []
+    for index in range(len(transcript) - 1, -1, -1):
+        if transcript[index].role == "user":
+            return transcript[: index + 1]
+    systems = [message for message in transcript if message.role == "system"]
+    return [*systems, ChatMessageUser(content=sample.input if isinstance(sample.input, str) else "")]
 
 
 def _as_dict(value: Any) -> dict[str, Any] | None:

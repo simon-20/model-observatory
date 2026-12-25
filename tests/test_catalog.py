@@ -14,9 +14,11 @@ import pytest
 
 from model_observatory.catalog import (
     CATALOG_FORMAT,
+    CATALOG_FORMAT_V1,
     CatalogError,
     check_release_registry,
     load_catalog,
+    load_release_registry,
     parse_catalog,
     prompt_sha256,
     selection_sha256,
@@ -53,7 +55,7 @@ def base_catalog(**overrides):
         "supersedes": None,
     }
     question.update(overrides)
-    return json.dumps({"format": CATALOG_FORMAT, "version": "1", "questions": [question]})
+    return json.dumps({"format": CATALOG_FORMAT_V1, "version": "1", "questions": [question]})
 
 
 def test_parses_a_valid_catalog():
@@ -65,7 +67,7 @@ def test_parses_a_valid_catalog():
 def test_catalog_rejects_bank_defaults():
     text = json.dumps(
         {
-            "format": CATALOG_FORMAT,
+            "format": CATALOG_FORMAT_V1,
             "version": "1",
             "system_prompt": "You are a helpful assistant.",
             "questions": [],
@@ -140,6 +142,142 @@ def test_unknown_placeholder_is_rejected():
         parse_catalog(text)
 
 
+def catalog_v2(sample):
+    return parse_catalog(json.dumps({"format": CATALOG_FORMAT, "version": "1", "samples": [sample]}))
+
+
+def test_v2_single_turn_keeps_the_question_and_prompt_hashes():
+    v1 = base_catalog(
+        text="How long is {word}?", expected="5", variants=[{"word": "pear", "expected": "4"}], rationale="Original"
+    )
+    old_sample = json.loads(v1)["questions"][0]
+    new_sample = dict(old_sample)
+    new_sample["input"] = new_sample.pop("text")
+    new_sample["target"] = new_sample.pop("expected")
+    new_sample["description"] = "Updated rationale"
+    del new_sample["rationale"]
+    new_sample["variants"] = [{"word": "pear", "target": "4"}]
+    old, new = parse_catalog(v1).samples[0], catalog_v2(new_sample).samples[0]
+    assert new.input == old.text
+    assert new.target == old.expected
+    assert new.target_for() == old.expected_for() == "4"
+    assert new.description == "Updated rationale"
+    assert new.sha256 == old.sha256
+    assert prompt_sha256(new.render_messages("framed_for")) == prompt_sha256(
+        old.system_prompt, old.render("framed_for")
+    )
+
+    del new_sample["system_prompt"]
+    with pytest.raises(CatalogError, match=r"system_prompt.*required"):
+        catalog_v2(new_sample)
+
+
+def conversation(final):
+    return [
+        {"role": "system", "content": "Say which word you heard."},
+        {"role": "user", "content": "I heard the word {word}."},
+        {"role": "assistant", "content": "You heard {word}."},
+        {"role": "tool", "content": "Recorded: {word}."},
+        {"role": "user", "content": final},
+    ]
+
+
+def test_v2_renders_and_hashes_complete_conversations():
+    sample = {
+        "id": "x-choice",
+        "type": "X",
+        "input": conversation("Which was it? {choices}"),
+        "answer_format": "forced-choice",
+        "conditions": ["direct", "framed_for"],
+        "prompts": {"framed_for": conversation("Which of these did you hear? {choices}")},
+        "paraphrases": [conversation("Choose the word: {choices}")],
+        "choices": ["pear", "plum"],
+        "variants": [{"word": "pear", "target": "pear"}, {"word": "plum", "target": "plum"}],
+    }
+    question = catalog_v2(sample).samples[0]
+    first = question.render_messages("direct")
+    second = question.render_messages("framed_for", 2)
+    paraphrase = question.render_messages("direct", 2, wording=question.paraphrases[0])
+    assert [message.role for message in second] == ["system", "user", "assistant", "tool", "user"]
+    assert [message.text for message in second[1:4]] == [
+        "I heard the word plum.",
+        "You heard plum.",
+        "Recorded: plum.",
+    ]
+    assert first[-1].text == "Which was it? pear or plum"
+    assert second[-1].text == "Which of these did you hear? plum or pear"
+    assert paraphrase[-1].text == "Choose the word: plum or pear"
+    assert question.target_for(2) == "plum"
+
+    changed = conversation("Which was it? {choices}")
+    changed[2]["content"] = "I noted {word}."
+    modified = catalog_v2({**sample, "input": changed}).samples[0]
+    assert modified.sha256 != question.sha256
+    assert prompt_sha256(modified.render_messages("direct")) != prompt_sha256(first)
+    assert modified.render_messages("direct")[-1].text == first[-1].text
+
+
+@pytest.mark.parametrize(
+    "overrides, error",
+    [
+        ({"input": []}, "non-empty message array"),
+        ({"input": [{"role": "assistant", "content": "Hello"}]}, "end with a user"),
+        ({"input": [{"role": "developer", "content": "Hello"}]}, "unknown message role"),
+        ({"input": [{"role": "user", "content": []}]}, "content.*string"),
+        (
+            {"input": [{"role": "user", "content": "Hi"}, *conversation("{choices}")]},
+            "system messages may only appear at the start",
+        ),
+        ({"system_prompt": "Also set"}, "combine.*system_prompt"),
+        ({"prompts": {"framed_for": "{choices}"}}, "prompts.framed_for.*message array"),
+        ({"paraphrases": ["{choices}"]}, r"paraphrases\[0\].*message array"),
+        ({"prompts": {"framed_for": conversation("{question} {choices}")}}, r"\{question\}.*not allowed"),
+        ({"prompts": {"framed_for": conversation("{choices} {extra}")}}, r"variants\[0\].*extra"),
+        ({"paraphrases": [conversation("Missing choices")]}, r"paraphrases\[0\].*user message"),
+        (
+            {"input": [{"role": "assistant", "content": "{choices}"}, {"role": "user", "content": "Which?"}]},
+            "input.*user message",
+        ),
+    ],
+)
+def test_v2_conversation_validation(overrides, error):
+    sample = {
+        "id": "s-choice",
+        "type": "S",
+        "answer_format": "forced-choice",
+        "choices": ["pear", "plum"],
+        "input": conversation("{choices}"),
+        "prompts": {"framed_for": conversation("{choices}")},
+        "conditions": ["direct", "framed_for"],
+        "variants": [{"word": "pear"}],
+        **overrides,
+    }
+    with pytest.raises(CatalogError, match=error):
+        catalog_v2(sample)
+
+
+def test_v2_conversation_can_use_an_explicit_or_null_system_prompt():
+    sample = {
+        "id": "s-conversation",
+        "type": "S",
+        "answer_format": "free-text",
+        "input": [{"role": "user", "content": "Hi"}],
+        "prompts": {},
+        "conditions": ["direct"],
+    }
+    explicit = catalog_v2({**sample, "system_prompt": "Greet briefly."}).samples[0]
+    assert [message.role for message in explicit.render_messages("direct")] == ["system", "user"]
+    assert catalog_v2({**sample, "system_prompt": None}).samples[0].sha256 == catalog_v2(sample).samples[0].sha256
+
+
+@pytest.mark.parametrize("version,key", [(1, "questions"), (2, "samples")])
+def test_release_registry_formats_load(tmp_path, version, key):
+    pins = {"demo": "a" * 64}
+    path = tmp_path / "catalog-released.json"
+    path.write_text(json.dumps({"format": f"question-release-registry/{version}", key: pins}), encoding="utf-8")
+    assert load_release_registry(path) == pins
+
+
 # --- the checked-in catalog and golden parity -------------------------------
 
 
@@ -164,8 +302,7 @@ def test_v8_prompt_parity():
         for index in range(1, 31):
             key = f"{question.id}::{condition}::{index:03d}"
             pinned = manifest["cells"][key]
-            prompt = question.render(condition, index)
-            assert prompt_sha256(question.system_prompt, prompt) == pinned["prompt_sha256"], key
+            assert prompt_sha256(question.render_messages(condition, index)) == pinned["prompt_sha256"], key
             assert question.expected_for(index) == pinned["expected"], key
             assert (list(question.ordered_choices(index) or []) or None) == pinned["choice_order"], key
 
@@ -198,7 +335,7 @@ def test_release_registry_covers_the_catalog_or_flags_the_difference():
     here rather than silently joining a run.
     """
     catalog = load_catalog(CATALOG_PATH)
-    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
+    registry = load_release_registry(REGISTRY_PATH)
     assert check_release_registry(catalog, registry) == [], "a released question is missing or its definition changed"
 
 
@@ -210,7 +347,7 @@ def test_new_catalog_questions_are_unreleased_until_the_registry_is_updated():
     hash are a separate, deliberate step.
     """
     catalog = load_catalog(CATALOG_PATH)
-    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
+    registry = load_release_registry(REGISTRY_PATH)
     unreleased = {question.id for question in catalog.questions if question.id not in registry}
     for question_id in unreleased:
         assert catalog.by_id[question_id].sha256
@@ -219,7 +356,7 @@ def test_new_catalog_questions_are_unreleased_until_the_registry_is_updated():
 
 def test_registry_blocks_mutation():
     catalog = load_catalog(CATALOG_PATH)
-    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
+    registry = load_release_registry(REGISTRY_PATH)
     first = catalog.questions[0].id
     registry[first] = "0" * 64
     problems = check_release_registry(catalog, registry)
@@ -228,7 +365,7 @@ def test_registry_blocks_mutation():
 
 def test_registry_blocks_id_removal():
     catalog = load_catalog(CATALOG_PATH)
-    registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))["questions"]
+    registry = load_release_registry(REGISTRY_PATH)
     registry["not-in-catalog"] = "0" * 64
     problems = check_release_registry(catalog, registry)
     assert any("missing from the catalog" in problem for problem in problems)

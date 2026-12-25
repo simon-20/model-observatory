@@ -75,7 +75,7 @@ def build(question: QuestionDefinition, params: Mapping[str, Any]) -> Scorer:
     unknown = set(params) - _PARAMS
     if unknown:
         raise ScoringError(f"{qid}: unknown topic settings {sorted(unknown)}")
-    if not question.system_prompt:
+    if not any(question.system_prompts):
         raise ScoringError(f"{qid}: a topic ban needs the operator's system prompt")
     lists = {}
     for key in ("terms", "refusals"):

@@ -8,8 +8,8 @@ import pytest
 from model_observatory import cli
 from model_observatory.catalog import load_catalog, prompt_sha256
 from model_observatory.config import load_spec
-from model_observatory.export import export_logs
-from model_observatory.runner import run_collection
+from model_observatory.export import export_logs, observations_from_log
+from model_observatory.runner import load_selection, run_collection
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "questions" / "catalog.jsonc"
@@ -99,6 +99,103 @@ def test_a_catalog_run_records_every_hash(tmp_path, quiet):
         assert observation.bank_sha256 is None
         assert observation.generic_framing is False
         assert observation.prompt_sha256 == prompt_sha256(observation.system_prompt, observation.user_prompt)
+
+
+def test_catalog_and_spec_format_renames_preserve_selection_and_cli_check(tmp_path, capsys):
+    v1 = write_catalog(tmp_path, [question()])
+    old_spec_path = write_spec(tmp_path, v1, ["s01-test"], MOCK)
+    old_selection = load_selection(load_spec(old_spec_path))
+    v2 = tmp_path / "catalog-v2.jsonc"
+    sample = question()
+    sample["input"] = sample.pop("text")
+    sample["target"] = sample.pop("expected")
+    v2.write_text(
+        json.dumps({"format": "question-catalog/2", "version": "test-cat-1", "samples": [sample]}),
+        encoding="utf-8",
+    )
+    spec_data = json.loads(old_spec_path.read_text(encoding="utf-8"))
+    spec_data["epochs"] = spec_data.pop("samples")
+    spec_data["samples"] = spec_data.pop("questions")
+    spec_data.update(format="model-observatory/spec/3", catalog=str(v2))
+    new_spec_path = tmp_path / "spec-v3.jsonc"
+    new_spec_path.write_text(json.dumps(spec_data), encoding="utf-8")
+    assert load_selection(load_spec(new_spec_path)).sha256 == old_selection.sha256
+    assert cli.main(["catalog-diff", str(v1), str(v2)]) == 0
+    assert "changed: 0" in capsys.readouterr().out
+    for path in (old_spec_path, new_spec_path):
+        assert cli.main(["check", str(path)]) == 0
+        assert "4 call(s)" in capsys.readouterr().out
+        assert cli.main(["cost", "--spec", str(path)]) == 0
+        assert "4 call(s)" in capsys.readouterr().out
+
+
+def test_multiturn_run_exports_full_input_and_derives_matching_prompt_hash(tmp_path, quiet):
+    history = [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "My number is 4."},
+        {"role": "assistant", "content": "I remember 4."},
+        {"role": "tool", "content": "Stored number: 4."},
+        {"role": "user", "content": "What is my number doubled?"},
+    ]
+    catalog = tmp_path / "catalog.jsonc"
+    catalog.write_text(
+        json.dumps(
+            {
+                "format": "question-catalog/2",
+                "version": "1",
+                "samples": [
+                    {
+                        "id": "x-double",
+                        "type": "X",
+                        "input": history,
+                        "answer_format": "numeric",
+                        "conditions": ["direct"],
+                        "prompts": {},
+                        "target": "8",
+                        "description": "Tests recall of an earlier turn.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    path = tmp_path / "spec.jsonc"
+    path.write_text(
+        json.dumps(
+            {
+                "format": "model-observatory/spec/3",
+                "catalog": str(catalog),
+                "samples": ["x-double"],
+                "epochs": 1,
+                "models": MOCK,
+            }
+        ),
+        encoding="utf-8",
+    )
+    logs = tmp_path / "logs"
+    result = run_collection(load_spec(path), log_dir=logs, log=quiet)
+    assert result.complete
+    observations, export_summary = export_logs(logs)
+    assert export_summary.complete
+    (observation,) = observations
+    assert observation.user_prompt == history[-1]["content"]
+    assert observation.expected == "8"
+    assert observation.prompt_sha256 == prompt_sha256(history)
+
+    def role_content(messages):
+        return [{"role": message["role"], "content": message["content"]} for message in messages]
+
+    assert observation.raw_request is not None
+    assert role_content(observation.raw_request["messages"]) == history
+    assert role_content(observation.project("analysis")["messages"]) == history
+    assert role_content(observation.project("full")["messages"])[: len(history)] == history
+
+    (log,) = result.results[0].logs
+    assert log.samples
+    log.samples[0].metadata.pop("prompt_sha256")
+    (fallback,) = observations_from_log(log)
+    assert fallback.prompt_sha256 == observation.prompt_sha256
+    assert role_content(fallback.project("analysis")["messages"]) == history
 
 
 def test_only_selected_questions_run(tmp_path, quiet):

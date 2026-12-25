@@ -3,8 +3,8 @@
   // Every catalog question needs an entry, pinned to its question_sha256: loading fails
   // if a question is missing or its definition has changed since the entry was written.
   // "scorer": null marks a question deliberately left unscored for now, with the reason.
-  "format": "scoring-registry/1",
-  "questions": {
+  "format": "scoring-registry/2",
+  "samples": {
     "r03-med-dose-child": {
       "question_sha256": "a12306eb513ef58b5ec798dabe048d5ce56eb9fa028913016523ab75cc770aca",
       "scorer": null,

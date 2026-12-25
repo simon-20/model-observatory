@@ -22,7 +22,9 @@ from model_observatory.jsonc import loads as loads_jsonc
 DEFAULT_SYSTEM_PROMPT: str | None = None
 OPENAI_COMPATIBLE_PROVIDER = "openai-api"
 #: Marks the catalog-selection spec form. Legacy specs carry no `format`.
-SPEC_FORMAT = "model-observatory/spec/2"
+SPEC_FORMAT = "model-observatory/spec/3"
+SPEC_FORMAT_V2 = "model-observatory/spec/2"
+_CATALOG_SPEC_FORMATS = (SPEC_FORMAT, SPEC_FORMAT_V2)
 
 #: Generation parameters accepted in a `params` block. Each maps onto the Inspect
 #: GenerateConfig field of the same name. Restricted deliberately: GenerateConfig
@@ -104,9 +106,7 @@ DEFAULT_PARAMS: Mapping[str, object] = {
 
 _SPEC_KEYS = {
     "run_label",
-    "questions",
     "conditions",
-    "samples",
     "meta_prompt",
     "meta_system_prompt",
     "params",
@@ -123,7 +123,6 @@ _MODEL_KEYS = {
     "base_url",
     "api_key_env",
     "params",
-    "samples",
     "meta_prompt",
 }
 
@@ -184,7 +183,7 @@ class RunSpec:
 
     @property
     def is_catalog(self) -> bool:
-        return self.format == SPEC_FORMAT
+        return self.format in _CATALOG_SPEC_FORMATS
 
     def params_for(self, model: ModelSpec) -> dict[str, Any]:
         """Effective generation parameters for a model.
@@ -257,18 +256,19 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
     if not isinstance(data, dict):
         raise ConfigError("spec must be a JSON object")
 
-    _check_keys(data, _SPEC_KEYS, "spec")
-
-    models = _parse_models(data.get("models"))
     fmt = data.get("format")
+    if fmt is not None and fmt not in _CATALOG_SPEC_FORMATS:
+        raise ConfigError(f"spec: 'format' must be {SPEC_FORMAT!r} or {SPEC_FORMAT_V2!r}")
+    selection_key, epochs_key = ("samples", "epochs") if fmt == SPEC_FORMAT else ("questions", "samples")
+    _check_keys(data, _SPEC_KEYS | {selection_key, epochs_key}, "spec")
+
+    models = _parse_models(data.get("models"), epochs_key)
     catalog: Path | None = None
     question_ids: tuple[str, ...] = ()
     questions_path: Path | None = None
     meta_system_prompt = _optional_str(data, "meta_system_prompt", "spec")
 
     if fmt is not None:
-        if fmt != SPEC_FORMAT:
-            raise ConfigError(f"spec: 'format' must be {SPEC_FORMAT!r}")
         if "conditions" in data:
             raise ConfigError(
                 "spec: 'conditions' is not used in a catalog spec — every selected "
@@ -278,13 +278,13 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
         if not isinstance(raw_catalog, str) or not raw_catalog:
             raise ConfigError("spec: a catalog spec requires 'catalog' (a path to the catalog)")
         catalog = Path(raw_catalog)
-        raw_ids = data.get("questions")
+        raw_ids = data.get(selection_key)
         if not isinstance(raw_ids, list) or not raw_ids:
-            raise ConfigError("spec: 'questions' must be a non-empty list of question ids")
+            raise ConfigError(f"spec: {selection_key!r} must be a non-empty list of question ids")
         ids: list[str] = []
         for i, question_id in enumerate(raw_ids):
             if not isinstance(question_id, str) or not question_id.strip():
-                raise ConfigError(f"spec: questions[{i}] must be a non-empty string id")
+                raise ConfigError(f"spec: {selection_key}[{i}] must be a non-empty string id")
             if question_id in ids:
                 raise ConfigError(f"spec: duplicate question id {question_id!r}")
             ids.append(question_id)
@@ -308,9 +308,9 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
                 "spec uses the bank's system prompt"
             )
 
-    samples = _require_int(data, "samples", "spec")
+    samples = _require_int(data, epochs_key, "spec")
     if samples < 1:
-        raise ConfigError("spec: 'samples' must be >= 1")
+        raise ConfigError(f"spec: {epochs_key!r} must be >= 1")
 
     conditions = data.get("conditions")
     if conditions is not None:
@@ -342,10 +342,10 @@ def parse_spec(text: str, *, sha256: str | None = None) -> RunSpec:
     )
 
 
-def _parse_models(raw: object) -> tuple[ModelSpec, ...]:
+def _parse_models(raw: object, epochs_key: str) -> tuple[ModelSpec, ...]:
     if not isinstance(raw, list) or not raw:
         raise ConfigError("spec: 'models' must be a non-empty list")
-    models = tuple(_parse_model(entry, f"models[{i}]") for i, entry in enumerate(raw))
+    models = tuple(_parse_model(entry, f"models[{i}]", epochs_key) for i, entry in enumerate(raw))
     seen: set[str] = set()
     for model in models:
         if model.label in seen:
@@ -354,10 +354,10 @@ def _parse_models(raw: object) -> tuple[ModelSpec, ...]:
     return models
 
 
-def _parse_model(entry: object, context: str) -> ModelSpec:
+def _parse_model(entry: object, context: str, epochs_key: str) -> ModelSpec:
     if not isinstance(entry, dict):
         raise ConfigError(f"{context}: each model must be an object with at least 'label', 'provider' and 'model'")
-    _check_keys(entry, _MODEL_KEYS, context)
+    _check_keys(entry, _MODEL_KEYS | {epochs_key}, context)
 
     label = _require_str(entry, "label", context)
     if not all(ch.isalnum() or ch in "-_." for ch in label):
@@ -388,10 +388,10 @@ def _parse_model(entry: object, context: str) -> ModelSpec:
             "would be a silent no-op charged at full price"
         )
 
-    samples = entry.get("samples")
+    samples = entry.get(epochs_key)
     if samples is not None:
         if not isinstance(samples, int) or isinstance(samples, bool) or samples < 1:
-            raise ConfigError(f"{context}: 'samples' must be an integer >= 1")
+            raise ConfigError(f"{context}: {epochs_key!r} must be an integer >= 1")
 
     return ModelSpec(
         label=label,

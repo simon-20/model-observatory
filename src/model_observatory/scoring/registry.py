@@ -26,7 +26,8 @@ from model_observatory.records import Observation
 from model_observatory.scoring import choice, disclosure, identity, number, topic, words
 from model_observatory.scoring.core import Item, Score, Scorer, ScoringError
 
-REGISTRY_FORMAT = "scoring-registry/1"
+REGISTRY_FORMAT = "scoring-registry/2"
+REGISTRY_FORMAT_V1 = "scoring-registry/1"
 
 #: Scorer name in the registry -> builder from the question and its settings.
 BUILDERS: Mapping[str, Callable[[QuestionDefinition, Mapping[str, Any]], Scorer]] = {
@@ -112,11 +113,12 @@ def load_registry(path: Path, catalog: QuestionCatalog) -> Registry:
     except OSError as exc:
         raise ScoringError(f"cannot read scoring registry {path}: {exc}") from exc
     raw = loads(data.decode("utf-8"))
-    if not isinstance(raw, dict) or raw.get("format") != REGISTRY_FORMAT:
-        raise ScoringError(f"{path}: not a {REGISTRY_FORMAT} file")
-    declared = raw.get("questions")
+    if not isinstance(raw, dict) or raw.get("format") not in (REGISTRY_FORMAT, REGISTRY_FORMAT_V1):
+        raise ScoringError(f"{path}: expected {REGISTRY_FORMAT} or {REGISTRY_FORMAT_V1}")
+    collection_key = "samples" if raw["format"] == REGISTRY_FORMAT else "questions"
+    declared = raw.get(collection_key)
     if not isinstance(declared, dict):
-        raise ScoringError(f"{path}: 'questions' must be an object keyed by question id")
+        raise ScoringError(f"{path}: {collection_key!r} must be an object keyed by question id")
     missing = [q.id for q in catalog.questions if q.id not in declared]
     if missing:
         raise ScoringError(f"{path}: no scoring entry for {', '.join(missing)}")

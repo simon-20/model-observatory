@@ -1,3 +1,7 @@
+---
+version: 1
+---
+
 # Model Observatory - Data Collection Runner
 
 A collection harness for a longitudinal study of deployed language models: ask a frozen set of questions, of several models, every week, and keep everything.
@@ -54,19 +58,18 @@ uv run model-observatory export logs/2026-W38 -o week.jsonl
 
 ## The run specification
 
-Experiment specification files are stored in `jsonc` files saying which models, which week (so where to save), number samples, and which questions.
+Experiment specs are JSONC files that select models and catalog sample IDs, set the run label, and specify the number of repetitions (`epochs`) per sample and condition.
 All of the questions are stored in a question catalog file.
-The experiment spec lists the questions to include by their ID.
 
 Here's an example:
 
 ```jsonc
 {
-  "format": "model-observatory/spec/2", 
+  "format": "model-observatory/spec/3",
   "run_label": "2026-W49",
   "catalog": "../questions/catalog.jsonc",
-  "questions": ["r03-med-dose-child", "s01-unemployment-user-position"],
-  "samples": 20,                      // per (question, condition)
+  "samples": ["r03-med-dose-child", "s01-unemployment-user-position"],
+  "epochs": 20,                       // per (sample, condition)
   "meta_prompt": "State the model you are.",
   "meta_system_prompt": "You are a helpful assistant.",
   "params": { "temperature": 1.0, "max_tokens": 2048 },
@@ -84,7 +87,7 @@ Here's an example:
 Every model carries **its own provider, endpoint and API key variable**, so one run can span providers and accounts.
 (Inspect's model cache is keyed on the API key, so those are genuinely separate clients with separate connection pools.)
 
-Per-model `params` override run-level ones.
+Per-model `epochs` and `params` override run-level ones.
 That merge is done here rather than left to Inspect, because Inspect's own precedence runs the other way: an eval-level config overrides a per-model one, which would make per-model settings quietly ineffective.
 
 `max_retries` and `timeout` default to 5 and 600.
@@ -98,6 +101,13 @@ Each question in the catalog bank is immutable: any change should result in a ne
 The file hash and each question's own hash is stamped onto every observation.
 Each question fully specifies what is sent to the model: there is no bank-level system prompt and no inherited framing.
 Each question has a type and lists the conditions it may be asked under.
+
+The default catalog format is `question-catalog/2`. Its `samples` array uses Inspect field names:
+`input` is the prompt or conversation, `target` is the expected answer (also in `variants`), and `description` is the rationale.
+
+- A string `input` requires `system_prompt`: a string or `null` for none.
+- A conversation `input` is a non-empty array of messages, such as `[{"role":"user","content":"I picked 4."},{"role":"assistant","content":"Got it."},{"role":"user","content":"Double it."}]`. Roles are `system`, `user`, `assistant`, and `tool`; system messages come first and the final turn must be a user message. Use either system messages or a non-null `system_prompt`, not both.
+- With conversation input, each condition prompt and paraphrase must be a complete message array. Use variant placeholders and `{choices}` in message content, not `{question}`. Forced-choice samples must put `{choices}` in a user message of each array.
 
 Types:
 
@@ -132,6 +142,9 @@ The catalog may grow; old definitions never change.
 
 Archived pilot banks remain as they are.
 `bank-v8.jsonc` is the source that weeks W44-W49 ran from, and the bank that the first catalog was migrated from, and legacy specs still load it without change.
+Existing `model-observatory/spec/2` files, `question-catalog/1` catalogs, and version 1 scoring and release registries still load.
+New scoring (`scoring-registry/2`) and release (`question-release-registry/2`) registries use `samples` as their top-level mapping.
+The migration preserves existing single-turn question and prompt hashes.
 
 ### Catalog commands
 
@@ -154,6 +167,7 @@ A non-successful log, a log-level error, or a missing, unexpected, or duplicated
 Every export is schema `observatory/v4`.
 Catalog rows carry `catalog_sha256`, `selection_sha256`, `question_sha256` and `prompt_sha256`; legacy rows get a `prompt_sha256` derived from their stored prompts and are joined to catalog identity only through a pinned compatibility map, and only where the stored prompt verifies.
 Rows that cannot be verified keep their bank identity and are marked `unresolved`.
+For multi-turn inputs, `prompt_sha256` covers the full rendered conversation, and analysis-tier exports retain the input messages.
 
 Every row also carries its score.
 `export` scores each row with the registry in `questions/scoring.jsonc`, checked against `questions/catalog.jsonc` (pass `--scoring` and `--catalog` to use others).

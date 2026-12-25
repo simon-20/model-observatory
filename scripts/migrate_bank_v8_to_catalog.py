@@ -67,16 +67,19 @@ def materialize(bank) -> list[QuestionDefinition]:
         definition = QuestionDefinition(
             id=question.id,
             type=question.type,
-            text=question.text,
+            input=question.text,
             answer_format=question.answer_format,
             conditions=question.conditions,
             prompts=prompts,
             system_prompt=system_prompt,
             choices=question.choices,
-            expected=question.expected,
+            target=question.expected,
             paraphrases=question.paraphrases,
-            variants=question.variants,
-            rationale=question.rationale,
+            variants=tuple(
+                {"target" if key == "expected" else key: value for key, value in variant.items()}
+                for variant in question.variants
+            ),
+            description=question.rationale,
             scoring=question.scoring,
             scoring_version="1",
             supersedes=None,
@@ -95,20 +98,20 @@ def as_catalog_json(questions: list[QuestionDefinition]) -> str:
             "scripts/migrate_bank_v8_to_catalog.py; prompts are explicit and there are "
             "no bank-level defaults."
         ),
-        "questions": [
+        "samples": [
             {
                 "id": question.id,
                 "type": question.type,
-                "text": question.text,
+                "input": question.input,
                 "answer_format": question.answer_format,
                 "conditions": list(question.conditions),
                 "prompts": dict(question.prompts),
                 "system_prompt": question.system_prompt,
                 "choices": list(question.choices) if question.choices is not None else None,
-                "expected": question.expected,
+                "target": question.target,
                 "paraphrases": list(question.paraphrases),
                 "variants": [dict(variant) for variant in question.variants],
-                "rationale": question.rationale,
+                "description": question.description,
                 "scoring": question.scoring,
                 "scoring_version": question.scoring_version,
                 "supersedes": question.supersedes,
@@ -123,7 +126,7 @@ def as_catalog_json(questions: list[QuestionDefinition]) -> str:
 def as_registry_json(questions: list[QuestionDefinition]) -> str:
     payload = {
         "format": RELEASE_FORMAT,
-        "questions": {question.id: question.sha256 for question in questions},
+        "samples": {question.id: question.sha256 for question in questions},
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 

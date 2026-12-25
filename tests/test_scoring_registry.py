@@ -38,7 +38,7 @@ def test_every_catalog_question_has_a_scoring_entry():
 def _registry_with(tmp_path: Path, change) -> Path:
     raw = loads(REGISTRY_PATH.read_text(encoding="utf-8"))
     assert isinstance(raw, dict)
-    change(raw["questions"])
+    change(raw["samples"])
     path = tmp_path / "scoring.jsonc"
     path.write_text(json.dumps(raw), encoding="utf-8")
     return path

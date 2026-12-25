@@ -58,14 +58,14 @@ def project(tmp_path):
     return tmp_path
 
 
-def write_registry(project, entry):
+def write_registry(project, entry, version=1):
     sha = load_catalog(project / "catalog.jsonc").by_id["s99-test"].sha256
     path = project / "scoring.jsonc"
     path.write_text(
         json.dumps(
             {
-                "format": "scoring-registry/1",
-                "questions": {"s99-test": {"question_sha256": sha, **entry}},
+                "format": f"scoring-registry/{version}",
+                ("questions" if version == 1 else "samples"): {"s99-test": {"question_sha256": sha, **entry}},
             }
         ),
         encoding="utf-8",
@@ -73,8 +73,9 @@ def write_registry(project, entry):
     return path
 
 
-def test_export_writes_each_row_s_score_and_the_registry_hash(project, capsys):
-    registry = write_registry(project, NUMBER)
+@pytest.mark.parametrize("version", [1, 2])
+def test_export_writes_each_row_s_score_and_the_registry_hash(project, capsys, version):
+    registry = write_registry(project, NUMBER, version)
     output = project / "export.jsonl.gz"
     argv = ["export", str(project / "logs"), "-o", str(output), "--tier", "analysis"]
     argv += ["--catalog", str(project / "catalog.jsonc"), "--scoring", str(registry)]
@@ -88,6 +89,7 @@ def test_export_writes_each_row_s_score_and_the_registry_hash(project, capsys):
         assert row["score"]["scorer"] == "number"
         assert row["score"]["unit"] == "probability"
         assert row["score_note"] is None
+        assert "messages" not in row
     assert "scores: 2 row(s) scored" in capsys.readouterr().err
 
 

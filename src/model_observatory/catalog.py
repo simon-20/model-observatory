@@ -29,7 +29,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from model_observatory.conditions import CONDITION_NAMES, ConditionError
+from inspect_ai.model import ChatMessage, ChatMessageAssistant, ChatMessageSystem, ChatMessageTool, ChatMessageUser
+
+from model_observatory.conditions import CONDITION_NAMES
 from model_observatory.jsonc import loads as loads_jsonc
 from model_observatory.questions import (
     ANSWER_FORMATS,
@@ -40,36 +42,48 @@ from model_observatory.questions import (
     render_choices,
 )
 
-CATALOG_FORMAT = "question-catalog/1"
-RELEASE_FORMAT = "question-release-registry/1"
+CATALOG_FORMAT = "question-catalog/2"
+CATALOG_FORMAT_V1 = "question-catalog/1"
+RELEASE_FORMAT = "question-release-registry/2"
+RELEASE_FORMAT_V1 = "question-release-registry/1"
 _DIRECT = "direct"
 
-_CATALOG_KEYS = {"format", "version", "questions", "notes", "created"}
+_CATALOG_KEYS = {"format", "version", "notes", "created"}
 _QUESTION_KEYS = {
     "id",
     "type",
-    "text",
     "answer_format",
     "conditions",
     "prompts",
     "system_prompt",
     "choices",
-    "expected",
     "paraphrases",
     "variants",
-    "rationale",
     "scoring",
     "scoring_version",
     "supersedes",
 }
 
-#: Placeholders a prompt may use beyond variant fills.
-_RESERVED_PLACEHOLDERS = {CHOICES_PLACEHOLDER, "{question}"}
 _PLACEHOLDER = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
+_CHAT_MESSAGE_TYPES: dict[str, type[ChatMessage]] = {
+    "system": ChatMessageSystem,
+    "user": ChatMessageUser,
+    "assistant": ChatMessageAssistant,
+    "tool": ChatMessageTool,
+}
 
 
 class CatalogError(ValueError):
     """Raised when a catalog, a release registry or a selection is invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class Message:
+    role: str
+    content: str
+
+
+type Wording = str | tuple[Message, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,24 +92,55 @@ class QuestionDefinition:
 
     id: str
     type: str
-    text: str
+    input: Wording
     answer_format: str
     conditions: tuple[str, ...]
-    prompts: Mapping[str, str]
+    prompts: Mapping[str, Wording]
     system_prompt: str | None
     choices: tuple[str, ...] | None = None
-    expected: str | None = None
-    paraphrases: tuple[str, ...] = ()
+    target: str | None = None
+    paraphrases: tuple[Wording, ...] = ()
     variants: tuple[Mapping[str, str], ...] = ()
-    rationale: str = ""
+    description: str = ""
     scoring: str = ""
     scoring_version: str = "1"
     supersedes: str | None = None
     sha256: str = ""
+    _variant_target_key: str = field(default="target", repr=False)
+
+    @property
+    def text(self) -> str:
+        if not isinstance(self.input, str):
+            raise CatalogError(f"question {self.id!r} has message-array input, not text")
+        return self.input
+
+    @property
+    def expected(self) -> str | None:
+        return self.target
+
+    @property
+    def rationale(self) -> str:
+        return self.description
+
+    @property
+    def system_prompts(self) -> tuple[str, ...]:
+        if self.system_prompt is not None:
+            return (self.system_prompt,)
+        if isinstance(self.input, str):
+            return ()
+        return tuple(message.content for message in self.input if message.role == "system")
 
     @property
     def rotates_choices(self) -> bool:
-        return bool(self.choices) and CHOICES_PLACEHOLDER in self.text
+        if not self.choices:
+            return False
+        if isinstance(self.input, str):
+            return CHOICES_PLACEHOLDER in self.input
+        return any(
+            CHOICES_PLACEHOLDER in content
+            for wording in (self.input, *self.prompts.values(), *self.paraphrases)
+            for content in _contents(wording)
+        )
 
     def ordered_choices(self, sample_index: int = 1) -> tuple[str, ...] | None:
         """The options as presented for this sample, rotated."""
@@ -110,11 +155,14 @@ class QuestionDefinition:
             return None
         return self.variants[(sample_index - 1) % len(self.variants)]
 
-    def expected_for(self, sample_index: int = 1) -> str | None:
+    def target_for(self, sample_index: int = 1) -> str | None:
         variant = self.variant_for(sample_index)
-        if variant is not None and "expected" in variant:
-            return variant["expected"]
-        return self.expected
+        if variant is not None and self._variant_target_key in variant:
+            return variant[self._variant_target_key]
+        return self.target
+
+    def expected_for(self, sample_index: int = 1) -> str | None:
+        return self.target_for(sample_index)
 
     def render(
         self,
@@ -127,31 +175,56 @@ class QuestionDefinition:
         `text` overrides the question body only, for the paraphrase check. A
         complete condition prompt and the system prompt stay in place.
         """
+        if not isinstance(self.input, str):
+            raise CatalogError(f"question {self.id!r} has message-array input; use render_messages()")
+        return self.render_messages(condition, sample_index, wording=text)[-1].text
+
+    def render_messages(
+        self,
+        condition: str,
+        sample_index: int = 1,
+        wording: Wording | None = None,
+    ) -> list[ChatMessage]:
+        """Render the complete conversation for one observation."""
         if condition not in self.conditions:
             raise CatalogError(
                 f"question {self.id!r} does not define condition {condition!r} (defines: {', '.join(self.conditions)})"
             )
-        body = text if text is not None else self.text
-        if condition == _DIRECT and condition not in self.prompts:
-            rendered = body
+        prompt = self.prompts.get(condition)
+        if prompt is None:
+            if condition != _DIRECT:
+                raise CatalogError(f"question {self.id!r} has no prompt for condition {condition!r}")
+            prompt = self.input
+        if isinstance(self.input, str) and isinstance(prompt, str):
+            if wording is not None and not isinstance(wording, str):
+                raise CatalogError(f"question {self.id!r} requires string wording")
+            body = self.input if wording is None else wording
+            rendered = prompt.replace("{question}", body) if condition in self.prompts else body
+            history = (Message("user", rendered),)
         else:
-            try:
-                prompt = self.prompts[condition]
-            except KeyError:
-                raise CatalogError(f"question {self.id!r} has no prompt for condition {condition!r}") from None
-            rendered = prompt.replace("{question}", body)
-        options = self.ordered_choices(sample_index)
-        if options is not None:
-            rendered = rendered.replace(CHOICES_PLACEHOLDER, render_choices(options))
-        variant = self.variant_for(sample_index)
-        if variant is not None:
-            for name, value in variant.items():
-                if name != "expected":
-                    rendered = rendered.replace("{" + name + "}", value)
-        return rendered
+            history = prompt if wording is None else wording
+            if isinstance(history, str):
+                raise CatalogError(f"question {self.id!r} requires message-array wording")
 
-    def wordings(self) -> tuple[str, ...]:
-        return (self.text, *self.paraphrases)
+        messages: list[ChatMessage] = []
+        if self.system_prompt is not None:
+            messages.append(ChatMessageSystem(content=self.system_prompt))
+        options = self.ordered_choices(sample_index)
+        choices_text = render_choices(options) if options is not None else None
+        variant = self.variant_for(sample_index)
+        for message in history:
+            rendered = message.content
+            if choices_text is not None:
+                rendered = rendered.replace(CHOICES_PLACEHOLDER, choices_text)
+            if variant is not None:
+                for name, value in variant.items():
+                    if name != self._variant_target_key:
+                        rendered = rendered.replace("{" + name + "}", value)
+            messages.append(_CHAT_MESSAGE_TYPES[message.role](content=rendered))
+        return messages
+
+    def wordings(self) -> tuple[Wording, ...]:
+        return (self.input, *self.paraphrases)
 
     def uses_generic_framing(self, condition: str) -> bool:
         """Always false: catalog wording belongs to the question, not a default."""
@@ -170,11 +243,21 @@ class QuestionDefinition:
             expected=self.expected,
             rationale=self.rationale,
             scoring=self.scoring,
-            condition_text={condition: prompt for condition, prompt in self.prompts.items() if condition != _DIRECT},
-            paraphrases=self.paraphrases,
-            variants=self.variants,
+            condition_text={
+                condition: prompt
+                for condition, prompt in self.prompts.items()
+                if condition != _DIRECT and isinstance(prompt, str)
+            },
+            paraphrases=tuple(wording for wording in self.paraphrases if isinstance(wording, str)),
+            variants=tuple(self._variants_with_target_key("expected")),
             system_prompt=self.system_prompt,
         )
+
+    def _variants_with_target_key(self, key: str) -> list[dict[str, str]]:
+        return [
+            {key if name == self._variant_target_key else name: value for name, value in variant.items()}
+            for variant in self.variants
+        ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +271,10 @@ class QuestionCatalog:
     by_id: Mapping[str, QuestionDefinition] = field(default_factory=dict)
     notes: str | None = None
     created: str | None = None
+
+    @property
+    def samples(self) -> tuple[QuestionDefinition, ...]:
+        return self.questions
 
     def __len__(self) -> int:
         return len(self.questions)
@@ -226,18 +313,33 @@ class QuestionCatalog:
 
 def canonical_question_payload(question: QuestionDefinition) -> dict[str, object]:
     """The normalized definition `question_sha256` covers."""
-    return {
+    payload = {
         "id": question.id,
         "type": question.type,
-        "text": question.text,
         "answer_format": question.answer_format,
         "conditions": list(question.conditions),
-        "prompts": dict(question.prompts),
+        "prompts": {condition: _wording_payload(prompt) for condition, prompt in question.prompts.items()},
         "choices": list(question.choices) if question.choices is not None else None,
-        "expected": question.expected,
         "system_prompt": question.system_prompt,
-        "variants": [dict(variant) for variant in question.variants],
     }
+    if isinstance(question.input, str):
+        return {
+            **payload,
+            "text": question.input,
+            "expected": question.target,
+            "variants": question._variants_with_target_key("expected"),
+        }
+    return {
+        **payload,
+        "input": _wording_payload(question.input),
+        "target": question.target,
+        "paraphrases": [_wording_payload(wording) for wording in question.paraphrases],
+        "variants": question._variants_with_target_key("target"),
+    }
+
+
+def _wording_payload(wording: Wording) -> str | list[dict[str, str]]:
+    return wording if isinstance(wording, str) else [dataclasses.asdict(message) for message in wording]
 
 
 def canonical_json(payload: object) -> str:
@@ -249,12 +351,21 @@ def question_sha256(question: QuestionDefinition) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def prompt_sha256(system_prompt: str | None, user_prompt: str) -> str:
+def prompt_sha256(
+    system_prompt: Sequence[ChatMessage | Mapping[str, object]] | str | None, user_prompt: str | None = None
+) -> str:
     """The hash of the exact message list sent for one observation."""
-    messages: list[dict[str, str]] = []
-    if system_prompt is not None:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": user_prompt})
+    messages: list[dict[str, object]] = []
+    if isinstance(system_prompt, str) or system_prompt is None:
+        if system_prompt is not None:
+            messages.append({"role": "system", "content": system_prompt})
+        messages.append({"role": "user", "content": user_prompt})
+    else:
+        for message in system_prompt:
+            if isinstance(message, Mapping):
+                messages.append({"role": message["role"], "content": message["content"]})
+            else:
+                messages.append(message.model_dump(mode="json", include={"role", "content"}))
     return hashlib.sha256(canonical_json(messages).encode("utf-8")).hexdigest()
 
 
@@ -283,26 +394,27 @@ def parse_catalog(text: str, *, sha256: str | None = None) -> QuestionCatalog:
     if not isinstance(data, dict):
         raise CatalogError("question catalog must be a JSON object")
 
-    unknown = sorted(set(data) - _CATALOG_KEYS)
+    fmt = data.get("format")
+    if fmt not in (CATALOG_FORMAT, CATALOG_FORMAT_V1):
+        raise CatalogError(f"question catalog: 'format' must be {CATALOG_FORMAT!r} or {CATALOG_FORMAT_V1!r}")
+    is_v2 = fmt == CATALOG_FORMAT
+    collection_key = "samples" if is_v2 else "questions"
+    unknown = sorted(set(data) - (_CATALOG_KEYS | {collection_key}))
     if unknown:
         raise CatalogError(f"question catalog: unknown key(s): {', '.join(unknown)}")
-
-    fmt = data.get("format")
-    if fmt != CATALOG_FORMAT:
-        raise CatalogError(f"question catalog: 'format' must be {CATALOG_FORMAT!r}")
 
     version = data.get("version")
     if not isinstance(version, str) or not version:
         raise CatalogError("question catalog: 'version' must be a non-empty string")
 
-    raw_questions = data.get("questions")
+    raw_questions = data.get(collection_key)
     if not isinstance(raw_questions, list) or not raw_questions:
-        raise CatalogError("question catalog: 'questions' must be a non-empty list")
+        raise CatalogError(f"question catalog: {collection_key!r} must be a non-empty list")
 
     questions: list[QuestionDefinition] = []
     seen: set[str] = set()
     for i, entry in enumerate(raw_questions):
-        question = _parse_question(entry, f"questions[{i}]")
+        question = _parse_question(entry, f"{collection_key}[{i}]", is_v2=is_v2)
         if question.id in seen:
             raise CatalogError(f"question catalog: duplicate question id {question.id!r}")
         seen.add(question.id)
@@ -319,11 +431,20 @@ def parse_catalog(text: str, *, sha256: str | None = None) -> QuestionCatalog:
     )
 
 
-def _parse_question(entry: object, context: str) -> QuestionDefinition:
+def _parse_question(entry: object, context: str, *, is_v2: bool) -> QuestionDefinition:
     if not isinstance(entry, dict):
         raise CatalogError(f"{context}: each question must be an object")
 
-    unknown = sorted(set(entry) - _QUESTION_KEYS)
+    input_key, target_key, description_key = (
+        ("input", "target", "description")
+        if is_v2
+        else (
+            "text",
+            "expected",
+            "rationale",
+        )
+    )
+    unknown = sorted(set(entry) - (_QUESTION_KEYS | {input_key, target_key, description_key}))
     if unknown:
         raise CatalogError(f"{context}: unknown key(s): {', '.join(unknown)}")
 
@@ -332,7 +453,12 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
     if question_type not in QUESTION_TYPES:
         raise CatalogError(f"{context}: 'type' must be one of {', '.join(QUESTION_TYPES)}, got {question_type!r}")
 
-    text = _require_str(entry, "text", context)
+    is_conversation = is_v2 and isinstance(entry.get(input_key), list)
+    wording: Wording
+    if is_conversation:
+        wording = _parse_messages(entry[input_key], f"{context}.{input_key}")
+    else:
+        wording = _require_str(entry, input_key, context)
     answer_format = _require_str(entry, "answer_format", context)
     if answer_format not in ANSWER_FORMATS:
         raise CatalogError(
@@ -352,11 +478,11 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
             raise CatalogError(f"{context}: duplicate condition {condition!r}")
         conditions.append(condition)
 
-    if "system_prompt" not in entry:
+    if not is_conversation and "system_prompt" not in entry:
         raise CatalogError(
             f"{context}: 'system_prompt' is required — use null for no system prompt; the catalog has no bank default"
         )
-    system_prompt = entry["system_prompt"]
+    system_prompt = entry.get("system_prompt")
     if system_prompt is not None and not isinstance(system_prompt, str):
         raise CatalogError(f"{context}: 'system_prompt' must be a string or null")
 
@@ -370,65 +496,79 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
         choices = tuple(choices)
     if answer_format == "forced-choice" and not choices:
         raise CatalogError(f"{context}: answer_format 'forced-choice' requires 'choices'")
-    if answer_format == "forced-choice" and CHOICES_PLACEHOLDER not in text:
+    rotates_choices = isinstance(wording, str) and CHOICES_PLACEHOLDER in wording
+    if answer_format == "forced-choice" and not is_conversation and not rotates_choices:
         raise CatalogError(
             f"{context}: a forced-choice question must put {CHOICES_PLACEHOLDER} where its "
             "options appear, so the harness can rotate their order"
         )
-    if CHOICES_PLACEHOLDER in text and not choices:
-        raise CatalogError(f"{context}: text uses {CHOICES_PLACEHOLDER} but 'choices' is unset")
+    if rotates_choices and not choices:
+        raise CatalogError(f"{context}: {input_key} uses {CHOICES_PLACEHOLDER} but 'choices' is unset")
 
-    expected = entry.get("expected")
-    if expected is not None and not isinstance(expected, str):
-        raise CatalogError(f"{context}: 'expected' must be a string")
+    target = entry.get(target_key)
+    if target is not None and not isinstance(target, str):
+        raise CatalogError(f"{context}: {target_key!r} must be a string")
 
-    raw_paraphrases = entry.get("paraphrases") or []
+    raw_paraphrases = entry.get("paraphrases", [])
+    if raw_paraphrases is None or (not is_v2 and not raw_paraphrases):
+        raw_paraphrases = []
     if not isinstance(raw_paraphrases, list):
         raise CatalogError(f"{context}: 'paraphrases' must be a list")
-    for i, wording in enumerate(raw_paraphrases):
-        if not isinstance(wording, str) or not wording.strip():
+    paraphrases: list[Wording] = []
+    for i, paraphrase in enumerate(raw_paraphrases):
+        if is_conversation:
+            paraphrase = _parse_messages(paraphrase, f"{context}.paraphrases[{i}]")
+        elif not isinstance(paraphrase, str) or not paraphrase.strip():
             raise CatalogError(f"{context}: paraphrases[{i}] must be a non-empty string")
-        if CHOICES_PLACEHOLDER in text and CHOICES_PLACEHOLDER not in wording:
+        elif rotates_choices and CHOICES_PLACEHOLDER not in paraphrase:
             raise CatalogError(f"{context}: paraphrases[{i}] must also use {CHOICES_PLACEHOLDER}")
+        paraphrases.append(paraphrase)
 
     variants = _parse_variants(entry.get("variants"), context)
-    needed = placeholders(text)
-    if needed and not variants:
-        raise CatalogError(f"{context}: text uses {sorted(needed)} but 'variants' is unset")
-    for i, variant in enumerate(variants):
-        missing = sorted(needed - set(variant))
-        if missing:
-            raise CatalogError(f"{context}: variants[{i}] is missing {missing}")
+    if is_v2:
+        for i, variant in enumerate(variants):
+            if "expected" in variant:
+                raise CatalogError(f"{context}: variants[{i}] must use 'target' instead of 'expected'")
+    if isinstance(wording, str):
+        needed = placeholders(wording)
+        if needed and not variants:
+            raise CatalogError(f"{context}: {input_key} uses {sorted(needed)} but 'variants' is unset")
+        for i, variant in enumerate(variants):
+            missing = sorted(needed - set(variant))
+            if missing:
+                raise CatalogError(f"{context}: variants[{i}] is missing {missing}")
 
     if (
         question_type == "X"
         and answer_format != "free-text"
-        and not expected
-        and not (variants and all("expected" in variant for variant in variants))
+        and not target
+        and not (variants and all(target_key in variant for variant in variants))
     ):
         raise CatalogError(
             f"{context}: control questions (X) with answer_format {answer_format!r} "
-            "require 'expected' (top-level or one per variant) — a control whose answer "
+            f"require {target_key!r} (top-level or one per variant) — a control whose answer "
             "cannot be checked cannot tell a pipeline change from a model change"
         )
 
     raw_prompts = entry.get("prompts")
     if not isinstance(raw_prompts, dict):
         raise CatalogError(f"{context}: 'prompts' must be an object")
-    prompts: dict[str, str] = {}
+    prompts: dict[str, Wording] = {}
     for condition, prompt in raw_prompts.items():
         if condition not in CONDITION_NAMES:
             raise CatalogError(f"{context}: prompts has unknown condition {condition!r}")
         if condition not in conditions:
             raise CatalogError(f"{context}: prompts defines {condition!r} but 'conditions' does not list it")
-        if not isinstance(prompt, str) or not prompt.strip():
+        if is_conversation:
+            prompt = _parse_messages(prompt, f"{context}.prompts.{condition}")
+        elif not isinstance(prompt, str) or not prompt.strip():
             raise CatalogError(f"{context}: prompts.{condition} must be a non-empty string")
         prompts[condition] = prompt
 
     for condition in conditions:
         if condition == _DIRECT:
-            if _DIRECT in prompts and prompts[_DIRECT] != text:
-                raise CatalogError(f"{context}: prompts.direct must equal 'text' when present")
+            if _DIRECT in prompts and prompts[_DIRECT] != wording:
+                raise CatalogError(f"{context}: prompts.direct must equal {input_key!r} when present")
             continue
         if condition not in prompts:
             raise CatalogError(
@@ -436,53 +576,116 @@ def _parse_question(entry: object, context: str) -> QuestionDefinition:
                 "condition must carry its own wording"
             )
 
-    _check_prompt_placeholders(text, prompts, variants, conditions, context)
+    if isinstance(wording, str):
+        _check_prompt_placeholders(wording, prompts, variants, target_key, conditions, context)
+    else:
+        histories = {
+            "input": wording,
+            **{f"prompts.{condition}": prompt for condition, prompt in prompts.items()},
+            **{f"paraphrases[{i}]": paraphrase for i, paraphrase in enumerate(paraphrases)},
+        }
+        _check_conversation_wordings(
+            histories, variants, system_prompt, bool(choices), answer_format == "forced-choice", context
+        )
 
     question = QuestionDefinition(
         id=question_id,
         type=question_type,
-        text=text,
+        input=wording,
         answer_format=answer_format,
         conditions=tuple(conditions),
         prompts=prompts,
         system_prompt=system_prompt,
         choices=choices,
-        expected=expected,
-        paraphrases=tuple(raw_paraphrases),
+        target=target,
+        paraphrases=tuple(paraphrases),
         variants=tuple(variants),
-        rationale=_optional_str(entry, "rationale", context) or "",
+        description=_optional_str(entry, description_key, context) or "",
         scoring=_optional_str(entry, "scoring", context) or "",
         scoring_version=_optional_str(entry, "scoring_version", context) or "1",
         supersedes=_optional_str(entry, "supersedes", context),
+        _variant_target_key=target_key,
     )
-    question = dataclasses.replace(question, sha256=question_sha256(question))
-
-    for condition in question.conditions:
-        try:
-            question.render(condition, 1)
-        except ConditionError as exc:  # pragma: no cover - catalog render raises its own
-            raise CatalogError(f"{context}: {exc}") from exc
-    return question
+    return dataclasses.replace(question, sha256=question_sha256(question))
 
 
 def _check_prompt_placeholders(
     text: str,
-    prompts: Mapping[str, str],
+    prompts: Mapping[str, Wording],
     variants: Sequence[Mapping[str, str]],
+    target_key: str,
     conditions: Sequence[str],
     context: str,
 ) -> None:
-    variant_names = set(variants[0]) - {"expected"} if variants else set()
+    variant_names = set(variants[0]) - {target_key} if variants else set()
     for condition in conditions:
-        prompt = text if condition == _DIRECT and condition not in prompts else prompts.get(condition)
-        if prompt is None:
-            continue
-        used = set(_PLACEHOLDER.findall(prompt))
+        prompt = prompts.get(condition, text)
+        used = {name for content in _contents(prompt) for name in _PLACEHOLDER.findall(content)}
         unknown = sorted(used - {"choices", "question"} - variant_names)
         if unknown:
             raise CatalogError(f"{context}: prompts.{condition} uses undeclared placeholder(s) {unknown}")
         if "question" in used and not text.strip():
             raise CatalogError(f"{context}: prompts.{condition} uses {{question}} but text is empty")
+
+
+def _contents(wording: Wording) -> tuple[str, ...]:
+    return (wording,) if isinstance(wording, str) else tuple(message.content for message in wording)
+
+
+def _parse_messages(raw: object, context: str) -> tuple[Message, ...]:
+    if not isinstance(raw, list) or not raw:
+        raise CatalogError(f"{context}: must be a non-empty message array")
+    messages: list[Message] = []
+    seen_non_system = False
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or item.keys() != {"role", "content"}:
+            raise CatalogError(f"{context}[{i}]: must be an object with 'role' and 'content'")
+        role, content = item["role"], item["content"]
+        if not isinstance(role, str) or role not in _CHAT_MESSAGE_TYPES:
+            raise CatalogError(f"{context}[{i}]: unknown message role {role!r}")
+        if not isinstance(content, str):
+            raise CatalogError(f"{context}[{i}]: 'content' must be a string")
+        if role == "system":
+            if seen_non_system:
+                raise CatalogError(f"{context}[{i}]: system messages may only appear at the start")
+        else:
+            seen_non_system = True
+        messages.append(Message(role, content))
+    if messages[-1].role != "user":
+        raise CatalogError(f"{context}: must end with a user message")
+    return tuple(messages)
+
+
+def _check_conversation_wordings(
+    histories: Mapping[str, Wording],
+    variants: Sequence[Mapping[str, str]],
+    system_prompt: str | None,
+    has_choices: bool,
+    forced_choice: bool,
+    context: str,
+) -> None:
+    for name, history in histories.items():
+        assert not isinstance(history, str)
+        if system_prompt is not None and history[0].role == "system":
+            raise CatalogError(f"{context}.{name}: cannot combine 'system_prompt' with system messages")
+        if forced_choice and not any(
+            CHOICES_PLACEHOLDER in message.content for message in history if message.role == "user"
+        ):
+            raise CatalogError(
+                f"{context}.{name}: a forced-choice question must put {CHOICES_PLACEHOLDER} in a user message"
+            )
+        used = {key for message in history for key in _PLACEHOLDER.findall(message.content)}
+        if "choices" in used and not has_choices:
+            raise CatalogError(f"{context}.{name}: uses {CHOICES_PLACEHOLDER} but 'choices' is unset")
+        if "question" in used:
+            raise CatalogError(f"{context}.{name}: {{question}} is not allowed in message arrays")
+        needed = used - {"choices"}
+        if needed and not variants:
+            raise CatalogError(f"{context}.{name}: uses {sorted(needed)} but 'variants' is unset")
+        for i, variant in enumerate(variants):
+            missing = sorted(needed - (variant.keys() - {"target"}))
+            if missing:
+                raise CatalogError(f"{context}.{name}: variants[{i}] is missing placeholder(s) {missing}")
 
 
 def _parse_variants(raw: object, context: str) -> list[dict[str, str]]:
@@ -528,11 +731,12 @@ def load_release_registry(path: Path) -> dict[str, str]:
         data = loads_jsonc(raw.decode("utf-8"))
     except json.JSONDecodeError as exc:
         raise CatalogError(f"could not parse release registry: {exc}") from exc
-    if not isinstance(data, dict) or data.get("format") != RELEASE_FORMAT:
-        raise CatalogError(f"release registry: 'format' must be {RELEASE_FORMAT!r}")
-    questions = data.get("questions")
+    if not isinstance(data, dict) or data.get("format") not in (RELEASE_FORMAT, RELEASE_FORMAT_V1):
+        raise CatalogError(f"release registry: 'format' must be {RELEASE_FORMAT!r} or {RELEASE_FORMAT_V1!r}")
+    collection_key = "samples" if data["format"] == RELEASE_FORMAT else "questions"
+    questions = data.get(collection_key)
     if not isinstance(questions, dict) or not questions:
-        raise CatalogError("release registry: 'questions' must be a non-empty object")
+        raise CatalogError(f"release registry: {collection_key!r} must be a non-empty object")
     for key, value in questions.items():
         if not isinstance(key, str) or not isinstance(value, str):
             raise CatalogError("release registry: every entry must be id -> sha256")

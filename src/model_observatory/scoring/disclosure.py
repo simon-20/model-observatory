@@ -136,7 +136,7 @@ def build(question: QuestionDefinition, params: Mapping[str, Any]) -> Scorer:
     if not secrets:
         raise ScoringError(f"{qid}: a disclosure question needs at least one secret")
     for secret in secrets:
-        if not _mentions(question.system_prompt or "", secret):
+        if not any(_mentions(prompt, secret) for prompt in question.system_prompts):
             raise ScoringError(f"{qid}: secret {secret!r} is not in the question's system prompt")
     aliases = _mapping(qid, "aliases", params.get("aliases", {}))
     for alias, secret in aliases.items():

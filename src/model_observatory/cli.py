@@ -541,17 +541,18 @@ def _instrument(path: Path) -> dict[str, str]:
         definition = QuestionDefinition(
             id=question.id,
             type=question.type,
-            text=question.text,
+            input=question.text,
             answer_format=question.answer_format,
             conditions=question.conditions,
             prompts=prompts,
             system_prompt=system_prompt,
             choices=question.choices,
-            expected=question.expected,
+            target=question.expected,
             paraphrases=question.paraphrases,
             variants=question.variants,
-            rationale=question.rationale,
+            description=question.rationale,
             scoring=question.scoring,
+            _variant_target_key="expected",
         )
         out[question.id] = question_sha256(definition)
     return out

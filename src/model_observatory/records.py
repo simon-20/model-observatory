@@ -31,10 +31,7 @@ SCHEMA = "observatory/v4"
 #: so every measured value and every provenance field survives it.
 EXPORT_TIERS = ("full", "analysis")
 
-# `messages` repeats system_prompt + user_prompt + response; `raw_request` repeats
-# the prompt and `params`; `raw_response.choices` repeats `response`. Between them
-# they are ~75% of the bytes and none of the information.
-_ANALYSIS_DROPS_FIELDS = ("messages", "raw_request")
+# `raw_request` repeats the prompt and `params`; `raw_response.choices` repeats `response`.
 _ANALYSIS_DROPS_RESPONSE_KEYS = ("choices",)
 
 
@@ -115,6 +112,7 @@ class Observation:
     score_note: str | None = None  # why `score` is null, when it is
     scoring_sha256: str | None = None  # of the registry file that scored this row
     schema: str = SCHEMA
+    _analysis_input: list[dict[str, Any]] | None = dataclasses.field(default=None, repr=False)
 
     def project(self, tier: str = "full") -> dict[str, Any]:
         """This record as a plain dict, reduced to `tier`.
@@ -126,11 +124,15 @@ class Observation:
             expected = ", ".join(EXPORT_TIERS)
             raise ValueError(f"unknown export tier {tier!r}; expected one of {expected}")
         data = dataclasses.asdict(self)
+        analysis_input = data.pop("_analysis_input")
         data["tier"] = tier
         if tier == "full":
             return data
-        for field in _ANALYSIS_DROPS_FIELDS:
-            data.pop(field, None)
+        data.pop("raw_request", None)
+        if analysis_input is None:
+            data.pop("messages", None)
+        else:
+            data["messages"] = analysis_input
         raw_response = data.get("raw_response")
         if isinstance(raw_response, dict):
             data["raw_response"] = {

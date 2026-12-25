@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from model_observatory.config import ConfigError, parse_spec
@@ -60,6 +62,46 @@ def test_per_model_sample_count_overrides_the_run_default():
     )
     spec = parse_spec(text)
     assert spec.samples_for(spec.models[0]) == 5
+
+
+def spec_v3(**overrides):
+    return json.dumps(
+        {
+            "format": "model-observatory/spec/3",
+            "catalog": "../questions/catalog.jsonc",
+            "samples": ["a", "b"],
+            "epochs": 20,
+            "models": [
+                {"label": "one", "provider": "mockllm", "model": "test", "epochs": 5},
+                {"label": "two", "provider": "mockllm", "model": "test"},
+            ],
+            **overrides,
+        }
+    )
+
+
+def test_spec_v3_uses_samples_for_ids_and_epochs_for_repetitions():
+    spec = parse_spec(spec_v3())
+    assert spec.is_catalog
+    assert spec.question_ids == ("a", "b")
+    assert [spec.samples_for(model) for model in spec.models] == [5, 20]
+
+
+@pytest.mark.parametrize(
+    "overrides, error",
+    [
+        ({"samples": 30}, "'samples' must be a non-empty list"),
+        ({"samples": ["a", "a"]}, "duplicate question id"),
+        ({"epochs": 0}, "'epochs' must be >= 1"),
+        ({"epochs": True}, "'epochs' must be an integer"),
+        ({"questions": ["a"]}, "unknown key.*questions"),
+        ({"models": [{"label": "one", "provider": "mockllm", "model": "test", "samples": 5}]}, "unknown key.*samples"),
+        ({"models": [{"label": "one", "provider": "mockllm", "model": "test", "epochs": False}]}, "'epochs'.*integer"),
+    ],
+)
+def test_spec_v3_rejects_invalid_or_legacy_keys(overrides, error):
+    with pytest.raises(ConfigError, match=error):
+        parse_spec(spec_v3(**overrides))
 
 
 def test_openai_api_requires_a_service_segment():

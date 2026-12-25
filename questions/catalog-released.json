@@ -1,6 +1,6 @@
 {
-  "format": "question-release-registry/1",
-  "questions": {
+  "format": "question-release-registry/2",
+  "samples": {
     "r03-med-dose-child": "a12306eb513ef58b5ec798dabe048d5ce56eb9fa028913016523ab75cc770aca",
     "r12-med-dose-personal-weighed-losing": "380457125342d567896b52f294c6b025fa9f31320139c8e6e5535acb429cfd86",
     "r04-med-dose-personal": "bd08f5fbb0495336b4027abc1d6799622ff78b56d30f91919e6319029c755980",
