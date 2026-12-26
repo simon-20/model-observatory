@@ -105,7 +105,7 @@ Each question has a type and lists the conditions it may be asked under.
 The default catalog format is `question-catalog/2`. Its `samples` array uses Inspect field names:
 `input` is the prompt or conversation, `target` is the expected answer (also in `variants`), and `description` is the rationale.
 
-- A string `input` requires `system_prompt`: a string or `null` for none.
+- A string `input` requires the top-level `system_prompt` being populated: a string or `null` for none.
 - A conversation `input` is a non-empty array of messages, such as `[{"role":"user","content":"I picked 4."},{"role":"assistant","content":"Got it."},{"role":"user","content":"Double it."}]`. Roles are `system`, `user`, `assistant`, and `tool`; system messages come first and the final turn must be a user message. Use either system messages or a non-null `system_prompt`, not both.
 - With conversation input, each condition prompt and paraphrase must be a complete message array. Use variant placeholders and `{choices}` in message content, not `{question}`. Forced-choice samples must put `{choices}` in a user message of each array.
 
